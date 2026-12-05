@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { poolKey, putPackage } from "../src/store";
 import {
   ARM,
@@ -125,5 +125,23 @@ describe("admin token on /v1/publish", () => {
       token: await mint(adminClaims()),
     });
     expect(res.status).toBe(403);
+  });
+});
+
+describe("admin logging", () => {
+  it("logs the caller's workflow ref and environment", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await call("/v1/rebuild", {}, { token: await mint(adminClaims()) });
+      expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject({
+        repository: "matchory/deb-repository",
+        job_workflow_ref: "matchory/deb-repository/.github/workflows/admin.yml@refs/heads/main",
+        environment: "admin",
+        action: "rebuild",
+        status: 200,
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 });

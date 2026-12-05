@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { upstreamVersion } from "../src/publish";
+import { publish as publishHandler, upstreamVersion } from "../src/publish";
 import { poolKey, putPackage, recordKey } from "../src/store";
 import { handle } from "../src/worker";
 import {
@@ -121,72 +121,115 @@ describe("POST /v1/publish", () => {
     expect(await bucketKeys()).toEqual([]);
   });
 
-  it("refuses an asset for a package outside the grant: 403, nothing fetched or written", async () => {
-    const { res, calls } = await publish(
-      { tag: "v0.1.1", assets: [asset(ARM), asset(REBOOT)] },
-      { files: { ...fixtures, [REBOOT]: deb(REBOOT) } },
-    );
-    expect(res.status).toBe(403);
-    expect(calls).toEqual([]);
-    expect(await bucketKeys()).toEqual([]);
+  it("refuses a release asset that is not there: 422 (404 and 410)", async () => {
+    for (const status of [404, 410]) {
+      const fetch = (async () => new Response("gone", { status })) as typeof globalThis.fetch;
+      const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, { token: await mint(producerClaims()), fetch });
+      expect(res.status, String(status)).toBe(422);
+      expect(((await res.json()) as { error: string }).error).toBe(`${ARM}: not in the release`);
+    }
   });
 
-  it("does not grant inherited object properties as packages: 403", async () => {
-    const { res, calls } = await publish({ tag: "v0.1.1", assets: [asset("constructor_0.1.1_amd64.deb")] });
-    expect(res.status).toBe(403);
-    expect(calls).toEqual([]);
-  });
-
-  it("refuses bytes whose digest the bundle does not cover: 422", async () => {
-    const altered = deb(ARM).slice();
-    altered[altered.length - 1] ^= 0xff;
-    const { res, json } = await publish({ tag: "v0.1.1", assets: [asset(ARM)] }, { files: { [ARM]: altered } });
-    expect(res.status).toBe(422);
-    expect(json.error).toMatch(/digest/);
-    expect(await bucketKeys()).toEqual([]);
-  });
-
-  it("writes nothing when one asset among good ones fails", async () => {
-    const bad = "pam-entra-sudo_0.1.1.ubuntu22.04_amd64.deb";
-    const { res } = await publish(
-      { tag: "v0.1.1", assets: [asset(ARM), asset(AMD), asset(bad, bundles[ARM])] },
-      { files: { ...fixtures, [bad]: deb(REBOOT) } },
-    );
-    expect(res.status).toBe(422);
-    expect(await bucketKeys()).toEqual([]);
-  });
-
-  it("refuses a missing release asset: 422", async () => {
-    const { res } = await publish({ tag: "v0.1.1", assets: [asset(ARM)] }, { files: {} });
-    expect(res.status).toBe(422);
-  });
-
-  it("refuses a download whose Content-Length exceeds 64 MiB: 422", async () => {
-    const fetch = (async () =>
-      new Response("x", { headers: { "content-length": String(64 * 1024 * 1024 + 1) } })) as typeof globalThis.fetch;
-    const token = await mint(producerClaims());
-    const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, { token, fetch });
-    expect(res.status).toBe(422);
-  });
-
-  it("refuses a download that streams more than 64 MiB: 422", async () => {
-    const chunk = new Uint8Array(1024 * 1024);
-    let sent = 0;
-    const fetch = (async () =>
+  it("reports retryable upstream failures as 502", async () => {
+    const midStream = () =>
       new Response(
         new ReadableStream({
-          pull(c) {
-            if (sent++ > 70) c.close();
-            else c.enqueue(chunk);
+          start(c) {
+            c.enqueue(new Uint8Array(10));
+            c.error(new Error("connection reset"));
           },
         }),
-      )) as typeof globalThis.fetch;
-    const token = await mint(producerClaims());
-    const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, { token, fetch });
-    expect(res.status).toBe(422);
-    expect(sent).toBeLessThan(70);
+        { headers: { "content-length": "100" } },
+      );
+    const fetches: (() => Response | Promise<Response>)[] = [
+      () => new Response("x", { status: 500 }),
+      () => new Response("x", { status: 503 }),
+      () => new Response("x", { status: 429 }),
+      () => Promise.reject(new TypeError("network down")),
+      midStream,
+    ];
+    for (const [i, f] of fetches.entries()) {
+      const fetch = (async () => f()) as typeof globalThis.fetch;
+      const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, { token: await mint(producerClaims()), fetch });
+      expect(res.status, `case ${i}`).toBe(502);
+      expect(await res.json()).toEqual({ error: `${ARM}: upstream download failed` });
+    }
   });
 
+  it("refuses an asset whose Content-Length exceeds 32 MiB: 413, body not read", async () => {
+    let pulled = 0;
+    const fetch = (async () =>
+      new Response(new ReadableStream({ pull: (c) => void (pulled++, c.enqueue(new Uint8Array(1))) }, { highWaterMark: 0 }), {
+        headers: { "content-length": String(32 * 1024 * 1024 + 1) },
+      })) as typeof globalThis.fetch;
+    const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, { token: await mint(producerClaims()), fetch });
+    expect(res.status).toBe(413);
+    expect(pulled).toBe(0);
+  });
+
+  it("refuses assets over 48 MiB in total: 413 before reading the one that crosses it", async () => {
+    const size = 17 * 1024 * 1024;
+    const names = ["pam-entra-sudo_a.deb", "pam-entra-sudo_b.deb", "pam-entra-sudo_c.deb"];
+    const read: string[] = [];
+    const fetch = (async (input: RequestInfo | URL) => {
+      const name = String(input).split("/").pop()!;
+      let sent = false;
+      return new Response(
+        new ReadableStream({
+          pull(c) {
+            if (!sent) read.push(name);
+            if (sent) c.close();
+            else c.enqueue(new Uint8Array(size));
+            sent = true;
+          },
+        }, { highWaterMark: 0 }),
+        { headers: { "content-length": String(size) } },
+      );
+    }) as typeof globalThis.fetch;
+    const res = await call("/v1/publish", { tag: "v0.1.1", assets: names.map((n) => asset(n, bundles[ARM])) }, {
+      token: await mint(producerClaims()),
+      fetch,
+    });
+    expect(res.status).toBe(413);
+    expect(read).toEqual(names.slice(0, 2));
+    expect(await bucketKeys()).toEqual([]);
+  });
+
+  it("refuses a body whose length differs from its Content-Length: 422", async () => {
+    for (const [claimed, actual] of [
+      [100, 50],
+      [10, 50],
+    ]) {
+      const fetch = (async () =>
+        new Response(new ReadableStream({ start: (c) => (c.enqueue(new Uint8Array(actual)), c.close()) }), {
+          headers: { "content-length": String(claimed) },
+        })) as typeof globalThis.fetch;
+      const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, { token: await mint(producerClaims()), fetch });
+      expect(res.status, `${claimed} vs ${actual}`).toBe(422);
+      expect(((await res.json()) as { error: string }).error).toMatch(/Content-Length/);
+    }
+  });
+
+  it("refuses a response without Content-Length: 502", async () => {
+    const fetch = (async () =>
+      new Response(new ReadableStream({ start: (c) => (c.enqueue(new Uint8Array(5)), c.close()) }))) as typeof globalThis.fetch;
+    const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, { token: await mint(producerClaims()), fetch });
+    expect(res.status).toBe(502);
+  });
+
+  it("checks provenance against the grant's workflow, not a fixed one", async () => {
+    const stub = stubFetch("v0.1.1", fixtures);
+    const grant = {
+      kind: "producer" as const,
+      repository: REPO,
+      workflow: ".github/workflows/other.yml",
+      tag: "v0.1.1",
+      packages: { "pam-entra-sudo": "per-release" as const },
+    };
+    const p = publishHandler(testEnv(), deps(stub.fetch), grant, { tag: "v0.1.1", assets: [asset(ARM)] }, {});
+    await expect(p).rejects.toMatchObject({ status: 422 });
+    await expect(publishHandler(testEnv(), deps(stub.fetch), { ...grant, workflow: ".github/workflows/release.yml" }, { tag: "v0.1.1", assets: [asset(ARM)] }, {})).resolves.toHaveProperty("status", 200);
+  });
   it("refuses a different digest under a recorded version, before writing anything: 409", async () => {
     const other = new TextEncoder().encode("other bytes");
     const sha = await sha256(other);
@@ -211,6 +254,52 @@ describe("POST /v1/publish", () => {
     const { res } = await publish({ tag: "v0.1.1", assets: [asset(AMD), asset(ARM)] });
     expect(res.status).toBe(409);
     expect(await bucketKeys()).toEqual(before);
+  });
+
+  it("a conflict racing in after the pre-check: 409, and what was written still reaches the index", async () => {
+    const other = new TextEncoder().encode("racing bytes");
+    const sha = await sha256(other);
+    const armKey = recordKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64");
+    const real = testEnv().BUCKET;
+    // Once the amd64 record is written, a competing writer records other bytes under the arm64 version.
+    const bucket = new Proxy(real, {
+      get(target, prop) {
+        if (prop !== "put") return Reflect.get(target, prop).bind(target);
+        return async (key: string, value: unknown, options?: R2PutOptions) => {
+          const result = await target.put(key, value as string, options);
+          if (key === recordKey("pam-entra-sudo", "0.1.1~ubuntu26.04", "amd64")) {
+            await putPackage(
+              { BUCKET: target, SIGNING_KEY: "" },
+              {
+                package: "pam-entra-sudo",
+                version: "0.1.1~ubuntu24.04",
+                architecture: "arm64",
+                sha256: sha,
+                size: other.length,
+                filename: poolKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64", sha),
+                suites: ["noble"],
+                control: [],
+                yanked: false,
+                publishedAt: "2026-12-01T00:00:00Z",
+                publishedBy: "racer",
+              },
+              other,
+            );
+          }
+          return result;
+        };
+      },
+    });
+    const stub = stubFetch("v0.1.1", fixtures);
+    const req = new Request("https://publish.example/v1/publish", {
+      method: "POST",
+      headers: { authorization: `Bearer ${await mint(producerClaims())}` },
+      body: JSON.stringify({ tag: "v0.1.1", assets: [asset(AMD), asset(ARM)] }),
+    });
+    const res = await handle(req, { ...testEnv(), BUCKET: bucket }, deps(stub.fetch));
+    expect(res.status).toBe(409);
+    expect((await (await real.get(armKey))!.json<{ sha256: string }>()).sha256).toBe(sha);
+    expect(await packagesFor("resolute", "amd64")).toContain(`SHA256: ${AMD_SHA}\n`);
   });
 
   it("rejects bad requests with 400", async () => {
@@ -272,6 +361,7 @@ describe("POST /v1/publish", () => {
       expect(JSON.parse(line)).toMatchObject({
         path: "/v1/publish",
         repository: REPO,
+        job_workflow_ref: `${REPO}/.github/workflows/release.yml@refs/tags/v0.1.1`,
         tag: "v0.1.1",
         assets: [{ name: ARM, sha256: ARM_SHA }],
         status: 200,

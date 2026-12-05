@@ -110,3 +110,33 @@ export async function call(
 
 export const sha256 = async (b: Uint8Array) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", b))].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+// A minimal .deb (gzip control archive) carrying `control` as its control file.
+export async function makeDeb(control: string): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const concat = (parts: Uint8Array[]) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let off = 0;
+    for (const p of parts) (out.set(p, off), (off += p.length));
+    return out;
+  };
+  const data = enc.encode(control);
+  const header = new Uint8Array(512);
+  header.set(enc.encode("./control"));
+  header.set(enc.encode(`${data.length.toString(8).padStart(11, "0")}\0`), 124);
+  header[156] = "0".charCodeAt(0);
+  const tar = concat([header, data, new Uint8Array((512 - (data.length % 512)) % 512), new Uint8Array(1024)]);
+  const gz = new Uint8Array(
+    await new Response(new Blob([tar]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer(),
+  );
+  const member = (name: string, body: Uint8Array) => {
+    const h = enc.encode(`${name.padEnd(16)}0           0     0     100644  ${String(body.length).padEnd(10)}\`\n`);
+    return body.length % 2 ? [h, body, enc.encode("\n")] : [h, body];
+  };
+  return concat([
+    enc.encode("!<arch>\n"),
+    ...member("debian-binary", enc.encode("2.0\n")),
+    ...member("control.tar.gz", gz),
+    ...member("data.tar.gz", enc.encode("x")),
+  ]);
+}

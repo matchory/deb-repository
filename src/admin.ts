@@ -3,7 +3,7 @@ import type { Suite } from "./deb";
 import type { Env } from "./env";
 import { HttpError, isObject, type Deps, type LogFields } from "./http";
 import { rebuild } from "./indexes";
-import { NotFoundError, recordKey, setYanked, type PackageRecord } from "./store";
+import { NotFoundError, setYanked, type PackageRecord } from "./store";
 
 const ALL_SUITES: Suite[] = ["jammy", "noble", "resolute"];
 const KEY_PART = /^[^/]+$/;
@@ -22,13 +22,13 @@ export async function yank(env: Env, deps: Deps, grant: Grant, raw: unknown, log
   }
   const [pkg, version, arch] = parts;
   Object.assign(log, { package: pkg, version, architecture: arch, yanked: raw.yanked });
+  let record: PackageRecord;
   try {
-    await setYanked(env, pkg, version, arch, raw.yanked);
+    record = await setYanked(env, pkg, version, arch, raw.yanked);
   } catch (e) {
     if (e instanceof NotFoundError) throw new HttpError(404, e.message);
     throw e;
   }
-  const record = (await (await env.BUCKET.get(recordKey(pkg, version, arch)))!.json()) as PackageRecord;
   await rebuild(env, record.suites, deps.now);
   return Response.json({ ok: true });
 }

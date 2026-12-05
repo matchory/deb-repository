@@ -149,7 +149,7 @@ describe("setYanked", () => {
     const body = enc.encode("y");
     const r = await rec("pf", "1.0", body);
     await putPackage(e, r, body);
-    await setYanked(e, "pf", "1.0", "amd64", true);
+    expect(await setYanked(e, "pf", "1.0", "amd64", true)).toEqual({ ...r, yanked: true });
     const got = JSON.parse(await (await e.BUCKET.get(recordKey("pf", "1.0", "amd64")))!.text());
     expect(got.yanked).toBe(true);
     expect(await e.BUCKET.head(r.filename)).not.toBeNull();

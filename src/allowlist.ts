@@ -3,7 +3,7 @@ import type { GithubClaims } from "./oidc";
 export type PackageKind = "per-release" | "any-release";
 
 export type Grant =
-  | { kind: "producer"; repository: string; tag: string; packages: Record<string, PackageKind> }
+  | { kind: "producer"; repository: string; workflow: string; tag: string; packages: Record<string, PackageKind> }
   | { kind: "admin" };
 
 type Entry = { repository_id: string; repository: string; workflow: string };
@@ -85,7 +85,7 @@ export function authorize(claims: GithubClaims, list: Allowlist): Grant | null {
   const tag = VERSION_TAG.exec(claims.ref)?.[1];
   if (tag && claims.event_name === "push") {
     const p = list.producers.find((e) => matches(e) && claims.job_workflow_ref === workflowRef(e, claims.ref));
-    if (p) return { kind: "producer", repository: p.repository, tag, packages: { ...p.packages } };
+    if (p) return { kind: "producer", repository: p.repository, workflow: p.workflow, tag, packages: { ...p.packages } };
   }
 
   if (claims.event_name === "workflow_dispatch" && claims.environment !== undefined) {

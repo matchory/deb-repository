@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AMD, ARM, REBOOT, bucketKeys, bundles, call, clearBucket, deb, mint, producerClaims, stubFetch } from "./helpers";
+import { AMD, ARM, REBOOT, makeDeb, bucketKeys, bundles, call, clearBucket, deb, mint, producerClaims, stubFetch } from "./helpers";
 
 // Real attestations cannot be made for a test: the fixtures are attested for v0.1.1 and for pam-entra-sudo only, so
 // with the real verifier these requests fail provenance first. Accepting any attestation reaches the later checks.
@@ -34,5 +34,18 @@ describe("POST /v1/publish checks after provenance", () => {
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toMatch(/reboot-orchestrator-dpkg is not granted/);
     expect(await bucketKeys()).toEqual([]);
+  });
+
+  it("does not grant inherited object properties as packages: 403", async () => {
+    const name = "constructor_0.1.1_amd64.deb";
+    const body = await makeDeb("Package: constructor\nVersion: 0.1.1~ubuntu24.04\nArchitecture: amd64\n");
+    const stub = stubFetch("v0.1.1", { [name]: body });
+    const res = await call(
+      "/v1/publish",
+      { tag: "v0.1.1", assets: [{ name, bundle: bundles[ARM] }] },
+      { token: await mint(producerClaims()), fetch: stub.fetch },
+    );
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toMatch(/constructor is not granted/);
   });
 });

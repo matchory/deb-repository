@@ -25,6 +25,7 @@ describe("authorize producers", () => {
     expect(authorize(producer, allowlist)).toEqual({
       kind: "producer",
       repository: "matchory/pam-entra-sudo",
+      workflow: ".github/workflows/release.yml",
       tag: "v0.1.2",
       packages: { "pam-entra-sudo": "per-release" },
     });

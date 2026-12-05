@@ -118,17 +118,17 @@ export async function setYanked(
   version: string,
   arch: string,
   yanked: boolean,
-): Promise<void> {
+): Promise<PackageRecord> {
   assertKeyParts(pkg, version, arch);
   const key = recordKey(pkg, version, arch);
   for (let attempt = 0; attempt < YANK_ATTEMPTS; attempt++) {
     const obj = await env.BUCKET.get(key);
     if (!obj) throw new NotFoundError(`no record for ${pkg} ${version} ${arch}`);
-    const rec = (await obj.json()) as PackageRecord;
-    const written = await env.BUCKET.put(key, JSON.stringify({ ...rec, yanked }), {
+    const rec = { ...((await obj.json()) as PackageRecord), yanked };
+    const written = await env.BUCKET.put(key, JSON.stringify(rec), {
       onlyIf: { etagMatches: obj.etag },
     });
-    if (written) return;
+    if (written) return rec;
   }
   throw new Error(`could not update ${key}: too many concurrent writers`);
 }

@@ -35,6 +35,8 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
       throw new HttpError(401, "invalid token");
     });
     log.repository = claims.repository;
+    log.job_workflow_ref = claims.job_workflow_ref;
+    if (claims.environment !== undefined) log.environment = claims.environment;
     const grant = authorize(claims, allowlist);
     if (!grant) throw new HttpError(403, "not allowed");
     response = await route(env, deps, grant, await readJson(request, MAX_BODY_BYTES), log);

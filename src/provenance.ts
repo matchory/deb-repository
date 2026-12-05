@@ -19,6 +19,17 @@ const verifier = new Verifier(toTrustMaterial(TrustedRoot.fromJSON(trustedRoot))
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
+// Fulcio's v2 extensions hold a DER UTF8String; the verifier compares those bytes exactly.
+const BUILD_CONFIG_URI = [1, 3, 6, 1, 4, 1, 57264, 1, 18];
+const SOURCE_REPOSITORY_URI = [1, 3, 6, 1, 4, 1, 57264, 1, 12];
+
+function derUtf8(s: string): Buffer {
+  const bytes = Buffer.from(s, "utf8");
+  const n = bytes.length;
+  const length = n < 0x80 ? [n] : n < 0x100 ? [0x81, n] : [0x82, n >> 8, n & 0xff];
+  return Buffer.concat([Buffer.from([0x0c, ...length]), bytes]);
+}
+
 export async function verifyProvenance(
   bundle: unknown,
   sha256: string,
@@ -32,10 +43,14 @@ export async function verifyProvenance(
     const envelope = parsed.content.dsseEnvelope;
     if (envelope.payloadType !== IN_TOTO_PAYLOAD) throw new Error(`unexpected payload type ${envelope.payloadType}`);
     // Checks signature, Fulcio chain, transparency log entry and the certificate identity. The policy's SAN is
-    // matched as a regular expression, hence anchored and escaped.
+    // matched as a regular expression, hence anchored and escaped; issuer and OIDs match exactly.
     verifier.verify(toSignedEntity(parsed), {
       subjectAlternativeName: new RegExp(`^${escapeRegExp(san)}$`),
       extensions: { issuer: ISSUER },
+      oids: [
+        { oid: { id: BUILD_CONFIG_URI }, value: derUtf8(san) },
+        { oid: { id: SOURCE_REPOSITORY_URI }, value: derUtf8(`https://github.com/${expect.repository}`) },
+      ],
     });
     payload = envelope.payload;
   } catch (e) {
