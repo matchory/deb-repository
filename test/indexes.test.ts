@@ -124,7 +124,7 @@ describe("rebuild", () => {
     await publish("ghost", "1.0");
     await setYanked(e, "ghost", "1.0", "amd64", true);
     await publish("tool", "1.0~ubuntu26.04", { suites: ["resolute"] });
-    await rebuild(envWith(), suites, new Date("2026-12-05T12:00:00Z"));
+    await rebuild(envWith(), suites, () => new Date("2026-12-05T12:00:00Z"));
 
     for (const s of suites) {
       const release = await text(`dists/${s}/Release`);
@@ -184,31 +184,61 @@ describe("rebuild", () => {
     return { puts, env: { BUCKET: bucket, SIGNING_KEY: inject("testKeySecretSubkey") } };
   }
 
-  it("writes by-hash copies and Release before InRelease, and InRelease last", async () => {
+  // The amd64 Packages that the live InRelease names, fetched through by-hash.
+  async function livePackages(suite: string): Promise<string> {
+    const clear = await openpgp.readCleartextMessage({ cleartextMessage: await text(`dists/${suite}/InRelease`) });
+    const hex = clear.getText().match(/^ ([0-9a-f]{64}) \d+ main\/binary-amd64\/Packages$/m)![1];
+    return text(`dists/${suite}/main/binary-amd64/by-hash/SHA256/${hex}`);
+  }
+
+  async function releaseGpgVerifies(suite: string): Promise<boolean> {
+    const res = await openpgp.verify({
+      message: await openpgp.createMessage({ text: await text(`dists/${suite}/Release`) }),
+      signature: await openpgp.readSignature({ armoredSignature: await text(`dists/${suite}/Release.gpg`) }),
+      verificationKeys: await openpgp.readKey({ armoredKey: inject("testKeyPublic") }),
+    });
+    return res.signatures[0].verified.then(
+      () => true,
+      () => false,
+    );
+  }
+
+  it("writes only by-hash files before the InRelease swap, and everything else after it", async () => {
     await publish("good", "1.0");
     const { puts, env: renv } = recording();
     await rebuild(renv, ["noble"]);
-    const inRelease = puts.indexOf("dists/noble/InRelease");
-    expect(inRelease).toBe(puts.length - 1);
-    const byHash = puts.map((k, i) => (k.includes("/by-hash/SHA256/") ? i : -1)).filter((i) => i >= 0);
-    expect(byHash).toHaveLength(4);
-    expect(Math.max(...byHash)).toBeLessThan(puts.indexOf("dists/noble/Release"));
-    expect(puts.indexOf("dists/noble/Release.gpg")).toBeLessThan(inRelease);
+    const firstSwap = puts.indexOf("dists/noble/InRelease");
+    const lastSwap = puts.lastIndexOf("dists/noble/InRelease");
+    puts.forEach((k, i) => {
+      if (k.includes("/by-hash/SHA256/")) expect(i).toBeLessThan(firstSwap);
+      else if (k !== "dists/noble/InRelease") expect(i).toBeGreaterThan(lastSwap);
+    });
+    expect(puts.filter((k) => k.includes("/by-hash/"))).toHaveLength(4);
+    for (const k of ["Release", "Release.gpg", "main/binary-amd64/Packages", "main/binary-amd64/Packages.gz"]) {
+      expect(puts).toContain(`dists/noble/${k}`);
+    }
   });
 
-  it("two concurrent rebuilds after two publishes both end with both packages", async () => {
+  it("a rebuild that loses the swap to a complete concurrent rebuild retries and ends with both packages", async () => {
     await publish("one", "1.0");
-    await publish("two", "1.0");
-    await Promise.all([rebuild(envWith(), ["noble"]), rebuild(envWith(), ["noble"])]);
-    const clear = await openpgp.readCleartextMessage({ cleartextMessage: await text("dists/noble/InRelease") });
-    const hex = (await sha256(enc.encode(await text("dists/noble/main/binary-amd64/Packages"))));
-    expect(clear.getText()).toContain(` ${hex} `);
-    const packages = await text("dists/noble/main/binary-amd64/Packages");
+    let raced = false;
+    const { puts, env: renv } = recording(async (key) => {
+      if (raced || !key.includes("/by-hash/")) return;
+      raced = true;
+      await publish("two", "1.0");
+      await rebuild(envWith(), ["noble"]);
+    });
+    await rebuild(renv, ["noble"]);
+
+    const packages = await livePackages("noble");
     expect(packages).toContain("Package: one");
     expect(packages).toContain("Package: two");
+    expect(puts.filter((k) => k === "dists/noble/InRelease")).toHaveLength(2);
+    expect(await text("dists/noble/main/binary-amd64/Packages")).toBe(packages);
+    expect(await releaseGpgVerifies("noble")).toBe(true);
   });
 
-  it("retries from scratch after a lost InRelease swap", async () => {
+  it("retries after a lost swap and stamps the retry with a fresh clock reading", async () => {
     await publish("one", "1.0");
     await rebuild(envWith(), ["noble"]);
     await publish("two", "1.0");
@@ -219,16 +249,20 @@ describe("rebuild", () => {
         await e.BUCKET.put(key, "competing writer");
       }
     });
-    await rebuild(renv, ["noble"]);
+    let calls = 0;
+    await rebuild(renv, ["noble"], () => new Date(Date.UTC(2026, 11, 5, 12, 0, calls++)));
+    expect(calls).toBe(2);
     expect(puts.filter((k) => k === "dists/noble/InRelease")).toHaveLength(2);
-    expect(await text("dists/noble/InRelease")).toContain("BEGIN PGP SIGNED MESSAGE");
-    expect(await text("dists/noble/main/binary-amd64/Packages")).toContain("Package: two");
+    expect(await text("dists/noble/Release")).toContain("Date: Sat, 05 Dec 2026 12:00:01 UTC");
+    expect(await livePackages("noble")).toContain("Package: two");
+    expect(await releaseGpgVerifies("noble")).toBe(true);
   });
 
   it("gives up after five lost swaps", async () => {
-    const { env: renv } = recording(async (key) => {
+    const { puts, env: renv } = recording(async (key) => {
       if (key === "dists/noble/InRelease") await e.BUCKET.put(key, crypto.randomUUID());
     });
-    await expect(rebuild(renv, ["noble"])).rejects.toThrow();
+    await expect(rebuild(renv, ["noble"])).rejects.toThrow(/could not publish noble: too many concurrent rebuilds/);
+    expect(puts.filter((k) => k === "dists/noble/InRelease")).toHaveLength(5);
   });
 });

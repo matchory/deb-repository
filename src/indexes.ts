@@ -2,6 +2,8 @@ import type { Arch, Suite } from "./deb";
 import type { Env } from "./env";
 import { signRelease } from "./sign";
 import { listRecords, type PackageRecord } from "./store";
+import { compareVersions } from "./version";
+import * as openpgp from "openpgp";
 
 const ARCHS: Arch[] = ["amd64", "arm64"];
 const MAX_ATTEMPTS = 5;
@@ -13,7 +15,7 @@ const enc = new TextEncoder();
 export function buildPackages(records: PackageRecord[], suite: Suite, arch: Arch): string {
   return records
     .filter((r) => !r.yanked && r.architecture === arch && r.suites.includes(suite))
-    .sort((a, b) => (a.package < b.package ? -1 : a.package > b.package ? 1 : a.version < b.version ? -1 : a.version > b.version ? 1 : 0))
+    .sort((a, b) => (a.package < b.package ? -1 : a.package > b.package ? 1 : compareVersions(a.version, b.version)))
     .map((r) => {
       const lines = r.control.filter(([k]) => !DERIVED.has(k.toLowerCase())).map(([k, v]) => `${k}: ${v}`);
       lines.push(`Filename: ${r.filename}`, `Size: ${r.size}`, `SHA256: ${r.sha256}`);
@@ -56,7 +58,8 @@ async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function rebuildSuite(env: Env, suite: Suite, now: Date): Promise<boolean> {
+// One attempt writes only content-addressed files, then tries the swap; a loser leaves nothing visible behind.
+async function attemptSuite(env: Env, suite: Suite, now: () => Date): Promise<boolean> {
   const dists = `dists/${suite}`;
   const previous = await env.BUCKET.head(`${dists}/InRelease`);
 
@@ -68,30 +71,50 @@ async function rebuildSuite(env: Env, suite: Suite, now: Date): Promise<boolean>
     files.push({ path: `main/binary-${arch}/Packages.gz`, bytes: await gzip(packages) });
   }
 
-  // By-hash first, never deleted: clients holding an older Release still fetch its digests.
+  // Never deleted: clients holding an older Release still fetch its digests.
   for (const f of files) {
     await env.BUCKET.put(`${dists}/${f.path.replace(/[^/]+$/, "")}by-hash/SHA256/${await sha256Hex(f.bytes)}`, f.bytes);
   }
-  for (const f of files) await env.BUCKET.put(`${dists}/${f.path}`, f.bytes);
 
-  const release = await buildRelease(suite, files, now);
-  const { inRelease, releaseGpg } = await signRelease(release, env.SIGNING_KEY);
-  await env.BUCKET.put(`${dists}/Release`, release);
-  await env.BUCKET.put(`${dists}/Release.gpg`, releaseGpg);
-
-  // The swap: InRelease is what apt reads first, so it goes last and only if nobody else swapped meanwhile.
+  const { inRelease } = await signRelease(await buildRelease(suite, files, now()), env.SIGNING_KEY);
   const written = await env.BUCKET.put(`${dists}/InRelease`, inRelease, {
     onlyIf: previous ? { etagMatches: previous.etag } : { etagDoesNotMatch: "*" },
   });
   return written !== null;
 }
 
-export async function rebuild(env: Env, suites: Suite[], now: Date = new Date()): Promise<void> {
-  for (const suite of suites) {
-    let done = false;
-    for (let attempt = 0; attempt < MAX_ATTEMPTS && !done; attempt++) {
-      done = await rebuildSuite(env, suite, now);
+// Release, Release.gpg and the plain index files are derived from the live InRelease, never from an attempt's own data,
+// so concurrent rebuilds cannot leave them disagreeing with it.
+export async function syncPlainFiles(env: Env, suite: Suite): Promise<void> {
+  const dists = `dists/${suite}`;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const live = await env.BUCKET.get(`${dists}/InRelease`);
+    if (!live) throw new Error(`${suite} has no InRelease`);
+    const clear = await openpgp.readCleartextMessage({ cleartextMessage: await live.text() });
+    const release = clear.getText();
+    await env.BUCKET.put(`${dists}/Release`, release);
+    // openpgp.js sets `signature` at runtime but its typings omit it.
+    const signature = (clear as unknown as { signature: openpgp.Signature }).signature.armor();
+    await env.BUCKET.put(`${dists}/Release.gpg`, signature);
+    for (const m of release.matchAll(/^ ([0-9a-f]{64}) \d+ (main\/binary-[^/]+\/Packages(?:\.gz)?)$/gm)) {
+      const [, hex, path] = m;
+      const byHash = await env.BUCKET.get(`${dists}/${path.replace(/[^/]+$/, "")}by-hash/SHA256/${hex}`);
+      if (!byHash) throw new Error(`by-hash object for ${path} is missing`);
+      await env.BUCKET.put(`${dists}/${path}`, await byHash.arrayBuffer());
     }
-    if (!done) throw new Error(`could not publish ${suite}: too many concurrent rebuilds`);
+    const now = await env.BUCKET.head(`${dists}/InRelease`);
+    if (now?.etag === live.etag) return;
+  }
+  throw new Error(`could not sync ${suite}: InRelease keeps changing`);
+}
+
+export async function rebuild(env: Env, suites: Suite[], now: () => Date = () => new Date()): Promise<void> {
+  for (const suite of suites) {
+    let swapped = false;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS && !swapped; attempt++) {
+      swapped = await attemptSuite(env, suite, now);
+    }
+    if (!swapped) throw new Error(`could not publish ${suite}: too many concurrent rebuilds`);
+    await syncPlainFiles(env, suite);
   }
 }

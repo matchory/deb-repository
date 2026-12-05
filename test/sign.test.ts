@@ -32,6 +32,12 @@ describe("signRelease", () => {
     expect(await verifies(await openpgp.createMessage({ text: release }), releaseGpg)).toBe(true);
   });
 
+  it("the clearsign signature also verifies Release as a detached text signature", async () => {
+    const { inRelease } = await signRelease(release, inject("testKeySecretSubkey"));
+    const clear = await openpgp.readCleartextMessage({ cleartextMessage: inRelease });
+    expect(await verifies(await openpgp.createMessage({ text: clear.getText() }), (clear as unknown as { signature: openpgp.Signature }).signature.armor())).toBe(true);
+  });
+
   it("fails verification for a tampered Release", async () => {
     const { inRelease, releaseGpg } = await signRelease(release, inject("testKeySecretSubkey"));
     expect(await verifies(await openpgp.createMessage({ text: release + "Valid-Until: x\n" }), releaseGpg)).toBe(false);
