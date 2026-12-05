@@ -96,14 +96,18 @@ describe("verifyGithubToken", () => {
     await expect(verifyGithubToken(token, jwks)).rejects.toThrow("exp");
   });
 
-  it("accepts a token that expired within the clock tolerance", async () => {
-    const exp = Math.floor(Date.now() / 1000) - 10;
-    expect(await verifyGithubToken(await sign({ exp }), jwks)).toMatchObject(claims);
+  // Fixed verification times keep the 30s tolerance boundary deterministic.
+  const exp = Math.floor(Date.now() / 1000) + 300;
+  const at = (secondsAfterExp: number) => new Date((exp + secondsAfterExp) * 1000);
+
+  it("accepts a token that expired 29s ago", async () => {
+    expect(await verifyGithubToken(await sign({ exp }), jwks, at(29))).toMatchObject(claims);
   });
 
-  it("rejects a token that expired 60s ago", async () => {
-    const exp = Math.floor(Date.now() / 1000) - 60;
-    await expect(verifyGithubToken(await sign({ exp }), jwks)).rejects.toMatchObject({ code: "ERR_JWT_EXPIRED" });
+  it("rejects a token that expired 31s ago", async () => {
+    await expect(verifyGithubToken(await sign({ exp }), jwks, at(31))).rejects.toMatchObject({
+      code: "ERR_JWT_EXPIRED",
+    });
   });
 
   it("rejects an HS256-signed token", async () => {
