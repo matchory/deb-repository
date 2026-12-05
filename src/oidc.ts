@@ -24,6 +24,10 @@ export async function verifyGithubToken(
     issuer: ISSUER,
     audience: AUDIENCE,
     currentDate: now,
+    algorithms: ["RS256"],
+    requiredClaims: ["exp", "iat"],
+    // Runner and Worker clocks may drift by a few seconds.
+    clockTolerance: 30,
   });
   for (const name of REQUIRED) {
     if (typeof payload[name] !== "string") throw new Error(`token claim ${name} missing`);

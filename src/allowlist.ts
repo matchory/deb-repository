@@ -20,33 +20,59 @@ function entry(v: unknown, where: string): Entry {
   for (const key of ["repository_id", "repository", "workflow"]) {
     if (typeof v[key] !== "string" || v[key] === "") throw new Error(`${where}: ${key} missing`);
   }
-  return v as Entry;
+  return {
+    repository_id: v.repository_id as string,
+    repository: v.repository as string,
+    workflow: v.workflow as string,
+  };
+}
+
+const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]*$/;
+
+function unique(entries: Entry[], where: string): void {
+  const seen = new Set<string>();
+  for (const e of entries) {
+    const key = `${e.repository_id}\0${e.workflow}`;
+    if (seen.has(key)) throw new Error(`${where}: duplicate entry for ${e.repository} ${e.workflow}`);
+    seen.add(key);
+  }
 }
 
 export function parseAllowlist(raw: unknown): Allowlist {
   if (!isObject(raw) || !Array.isArray(raw.producers) || !Array.isArray(raw.admins)) {
     throw new Error("allowlist: producers and admins must be arrays");
   }
-  raw.producers.forEach((p, i) => {
+  const owners = new Map<string, string>();
+  const producers = raw.producers.map((p, i) => {
     const where = `producers[${i}]`;
-    entry(p, where);
-    const packages = (p as Record<string, unknown>).packages;
-    if (!isObject(packages)) throw new Error(`${where}: packages missing`);
-    for (const [name, kind] of Object.entries(packages)) {
+    const base = entry(p, where);
+    const rawPackages = (p as Record<string, unknown>).packages;
+    if (!isObject(rawPackages)) throw new Error(`${where}: packages missing`);
+    const packages: Record<string, PackageKind> = {};
+    for (const [name, kind] of Object.entries(rawPackages)) {
+      if (!PACKAGE_NAME.test(name)) throw new Error(`${where}: invalid package name ${JSON.stringify(name)}`);
       if (kind !== "per-release" && kind !== "any-release") {
         throw new Error(`${where}: package ${name} has unknown kind`);
       }
+      const owner = owners.get(name);
+      if (owner !== undefined) throw new Error(`${where}: package ${name} already owned by ${owner}`);
+      owners.set(name, base.repository);
+      packages[name] = kind;
     }
+    return { ...base, packages };
   });
-  raw.admins.forEach((a, i) => {
+  const admins = raw.admins.map((a, i) => {
     const where = `admins[${i}]`;
-    entry(a, where);
+    const base = entry(a, where);
     const environment = (a as Record<string, unknown>).environment;
     if (typeof environment !== "string" || environment === "") {
       throw new Error(`${where}: environment missing`);
     }
+    return { ...base, environment };
   });
-  return raw as Allowlist;
+  unique(producers, "producers");
+  unique(admins, "admins");
+  return { producers, admins };
 }
 
 const VERSION_TAG = /^refs\/tags\/(v\d+\.\d+\.\d+)$/;

@@ -53,6 +53,16 @@ describe("authorize producers", () => {
     expect(authorize({ ...producer, repository: "evil/pam-entra-sudo" }, allowlist)).toBeNull();
   });
 
+  it.each([
+    "refs/tags/v1.2.3-rc1",
+    "refs/tags/v1.2.3/x",
+    "refs/heads/refs/tags/v1.2.3",
+    "refs/tags/xv1.2.3",
+  ])("refuses the ref %s", (ref) => {
+    const job_workflow_ref = `${producer.job_workflow_ref.split("@")[0]}@${ref}`;
+    expect(authorize({ ...producer, ref, job_workflow_ref }, allowlist)).toBeNull();
+  });
+
   it("refuses an event other than push", () => {
     expect(authorize({ ...producer, event_name: "workflow_dispatch" }, allowlist)).toBeNull();
   });
@@ -83,6 +93,37 @@ describe("authorize admins", () => {
 });
 
 describe("parseAllowlist", () => {
+  const prod = (over: object = {}) => ({
+    repository_id: "1",
+    repository: "a/b",
+    workflow: "w.yml",
+    packages: { p: "per-release" },
+    ...over,
+  });
+
+  it("throws when a package is owned by two producers", () => {
+    const value = { producers: [prod(), prod({ repository_id: "2", repository: "a/c" })], admins: [] };
+    expect(() => parseAllowlist(value)).toThrow(/package p/);
+  });
+
+  it("throws when two entries share repository_id and workflow", () => {
+    const value = { producers: [prod(), prod({ packages: { q: "per-release" } })], admins: [] };
+    expect(() => parseAllowlist(value)).toThrow(/duplicate/);
+    const admin = { repository_id: "1", repository: "a/b", workflow: "w.yml", environment: "admin" };
+    expect(() => parseAllowlist({ producers: [], admins: [admin, admin] })).toThrow(/duplicate/);
+  });
+
+  it.each(["", "a/b", "..", "Upper", "-lead", "sp ace"])("throws on package name %j", (name) => {
+    expect(() => parseAllowlist({ producers: [prod({ packages: { [name]: "per-release" } })], admins: [] })).toThrow(/package name/);
+  });
+
+  it("returns only the known fields", () => {
+    const value = { producers: [prod({ extra: 1 })], admins: [], more: true };
+    const parsed = parseAllowlist(value);
+    expect(parsed).toEqual({ producers: [prod()], admins: [] });
+    expect(Object.keys(parsed.producers[0]!)).not.toContain("extra");
+  });
+
   it("accepts the shipped list", () => {
     expect(() => parseAllowlist(list)).not.toThrow();
   });
