@@ -101,21 +101,32 @@ describe("verifyGithubToken", () => {
     expect(await verifyGithubToken(await sign({ exp }), jwks)).toMatchObject(claims);
   });
 
+  it("rejects a token that expired 60s ago", async () => {
+    const exp = Math.floor(Date.now() / 1000) - 60;
+    await expect(verifyGithubToken(await sign({ exp }), jwks)).rejects.toMatchObject({ code: "ERR_JWT_EXPIRED" });
+  });
+
   it("rejects an HS256-signed token", async () => {
+    const secret = new TextEncoder().encode("0123456789abcdef0123456789abcdef");
     const token = await new SignJWT(claims)
       .setProtectedHeader({ alg: "HS256" })
       .setIssuer(ISSUER)
       .setAudience("deb.matchory.net")
       .setIssuedAt()
       .setExpirationTime("5m")
-      .sign(new TextEncoder().encode("0123456789abcdef0123456789abcdef"));
-    await expect(verifyGithubToken(token, jwks)).rejects.toThrow();
+      .sign(secret);
+    // The key lookup succeeds, so only the algorithm pin can reject it.
+    await expect(verifyGithubToken(token, async () => secret)).rejects.toMatchObject({
+      code: "ERR_JOSE_ALG_NOT_ALLOWED",
+    });
   });
 
   it("rejects an alg:none token", async () => {
     const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
     const now = Math.floor(Date.now() / 1000);
     const token = `${b64({ alg: "none" })}.${b64({ ...claims, iss: ISSUER, aud: "deb.matchory.net", iat: now, exp: now + 300 })}.`;
-    await expect(verifyGithubToken(token, jwks)).rejects.toThrow();
+    await expect(verifyGithubToken(token, async () => privateKey)).rejects.toMatchObject({
+      code: "ERR_JOSE_ALG_NOT_ALLOWED",
+    });
   });
 });
