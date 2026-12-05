@@ -1,0 +1,67 @@
+# Deploys the Worker on every push to main. Joins the tailnet (Tailscale OIDC) to reach OpenBao,
+# reads the Cloudflare token and account id from the repository's own path, then wrangler deploy.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+
+      - run: npm ci
+
+      # A red run must not deploy. No credential exists yet at this point.
+      - run: npx tsc --noEmit
+      - run: npx vitest run
+
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TAILSCALE_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TAILSCALE_OIDC_AUDIENCE }}
+          tags: tag:ci-deb-repository
+          use-cache: "true"
+
+      # Last before wrangler, so only that step sees the values. The action revokes its OpenBao
+      # token when the step ends.
+      - id: openbao
+        uses: matchory/openbao-secrets-action@824b022f2b56c9b287a62a56b45c594472ab0a45 # v2.0.0
+        env:
+          BAO_ADDR: ${{ vars.BAO_ADDR }}
+        with:
+          role: app-secrets
+          mount: jwt-github-apps
+          path: '{environment}/apps/{repository_id}'
+          secrets: |
+            cloudflare token CLOUDFLARE_API_TOKEN
+            cloudflare account_id CLOUDFLARE_ACCOUNT_ID
+          env-file: true
+
+      - run: |
+          trap 'rm -f "$ENV_FILE"' EXIT
+          set -a
+          # shellcheck source=/dev/null
+          . "$ENV_FILE"
+          set +a
+          npx wrangler deploy
+        env:
+          ENV_FILE: ${{ steps.openbao.outputs.env-file }}
