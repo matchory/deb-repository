@@ -185,7 +185,16 @@ export async function publish(env: Env, deps: Deps, grant: Grant, raw: unknown, 
   }
   // Always, even if nothing changed (recovers a publish that crashed before its rebuild), and also when a conflict
   // raced in after the pre-check, so the assets already written reach the index.
-  await rebuild(env, [...new Set(written.flatMap((r) => r.suites))], deps.now);
-  if (conflict) throw new HttpError(409, conflict.message);
-  return Response.json({ results });
+  const suites = [...new Set(written.flatMap((r) => r.suites))];
+  if (!conflict) {
+    await rebuild(env, suites, deps.now);
+    return Response.json({ results });
+  }
+  try {
+    await rebuild(env, suites, deps.now);
+  } catch (e) {
+    // The conflict is the answer the caller acts on; an admin /v1/rebuild brings the index up to date.
+    console.error(JSON.stringify({ rebuildFailed: suites, error: String(e) }));
+  }
+  throw new HttpError(409, conflict.message);
 }

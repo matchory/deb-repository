@@ -121,6 +121,31 @@ describe("POST /v1/publish", () => {
     expect(await bucketKeys()).toEqual([]);
   });
 
+  it("refuses bytes whose digest the bundle does not cover: 422", async () => {
+    const altered = deb(ARM).slice();
+    altered[altered.length - 1] ^= 0xff;
+    const { res, json } = await publish({ tag: "v0.1.1", assets: [asset(ARM)] }, { files: { [ARM]: altered } });
+    expect(res.status).toBe(422);
+    expect(json.error).toMatch(/digest/);
+    expect(await bucketKeys()).toEqual([]);
+  });
+
+  it("writes nothing when one asset among good ones fails", async () => {
+    // Two good assets verify first; the third's bytes are not covered by its bundle.
+    const bad = "pam-entra-sudo_0.1.1.ubuntu22.04_amd64.deb";
+    const { res, json } = await publish(
+      { tag: "v0.1.1", assets: [asset(ARM), asset(AMD), asset(bad, bundles[ARM])] },
+      { files: { ...fixtures, [bad]: deb(REBOOT) } },
+    );
+    expect(res.status).toBe(422);
+    expect(json.error).toMatch(new RegExp(`^${bad}: .*digest`));
+    const bucket = testEnv().BUCKET;
+    expect(await bucket.head(recordKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64"))).toBeNull();
+    expect(await bucket.head(poolKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64", ARM_SHA))).toBeNull();
+    expect(await bucket.head("dists/noble/InRelease")).toBeNull();
+    expect(await bucketKeys()).toEqual([]);
+  });
+
   it("refuses a release asset that is not there: 422 (404 and 410)", async () => {
     for (const status of [404, 410]) {
       const fetch = (async () => new Response("gone", { status })) as typeof globalThis.fetch;
@@ -256,12 +281,12 @@ describe("POST /v1/publish", () => {
     expect(await bucketKeys()).toEqual(before);
   });
 
-  it("a conflict racing in after the pre-check: 409, and what was written still reaches the index", async () => {
+  // A bucket on which, once the amd64 record is written, a competing writer records other bytes under the arm64
+  // version: the conflict appears after the pre-check passed.
+  async function racingBucket(): Promise<{ bucket: R2Bucket; racerSha: string }> {
     const other = new TextEncoder().encode("racing bytes");
-    const sha = await sha256(other);
-    const armKey = recordKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64");
+    const racerSha = await sha256(other);
     const real = testEnv().BUCKET;
-    // Once the amd64 record is written, a competing writer records other bytes under the arm64 version.
     const bucket = new Proxy(real, {
       get(target, prop) {
         if (prop !== "put") return Reflect.get(target, prop).bind(target);
@@ -274,9 +299,9 @@ describe("POST /v1/publish", () => {
                 package: "pam-entra-sudo",
                 version: "0.1.1~ubuntu24.04",
                 architecture: "arm64",
-                sha256: sha,
+                sha256: racerSha,
                 size: other.length,
-                filename: poolKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64", sha),
+                filename: poolKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64", racerSha),
                 suites: ["noble"],
                 control: [],
                 yanked: false,
@@ -290,16 +315,41 @@ describe("POST /v1/publish", () => {
         };
       },
     });
+    return { bucket, racerSha };
+  }
+
+  const racePublish = async (env: { BUCKET: R2Bucket; SIGNING_KEY: string }) => {
     const stub = stubFetch("v0.1.1", fixtures);
     const req = new Request("https://publish.example/v1/publish", {
       method: "POST",
       headers: { authorization: `Bearer ${await mint(producerClaims())}` },
       body: JSON.stringify({ tag: "v0.1.1", assets: [asset(AMD), asset(ARM)] }),
     });
-    const res = await handle(req, { ...testEnv(), BUCKET: bucket }, deps(stub.fetch));
+    return handle(req, env, deps(stub.fetch));
+  };
+
+  it("a conflict racing in after the pre-check: 409, and what was written still reaches the index", async () => {
+    const { bucket, racerSha } = await racingBucket();
+    const res = await racePublish({ ...testEnv(), BUCKET: bucket });
     expect(res.status).toBe(409);
-    expect((await (await real.get(armKey))!.json<{ sha256: string }>()).sha256).toBe(sha);
+    const armKey = recordKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64");
+    expect((await (await testEnv().BUCKET.get(armKey))!.json<{ sha256: string }>()).sha256).toBe(racerSha);
     expect(await packagesFor("resolute", "amd64")).toContain(`SHA256: ${AMD_SHA}\n`);
+  });
+
+  it("a racing conflict stays 409 when the rebuild after it fails, and the failure is logged", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const { bucket } = await racingBucket();
+      const res = await racePublish({ BUCKET: bucket, SIGNING_KEY: "not a key" });
+      expect(res.status).toBe(409);
+      expect(err).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(err.mock.calls[0][0]))).toMatchObject({ rebuildFailed: ["resolute"] });
+    } finally {
+      err.mockRestore();
+      log.mockRestore();
+    }
   });
 
   it("rejects bad requests with 400", async () => {
