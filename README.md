@@ -14,11 +14,11 @@ The public key is published at `https://deb.matchory.net/matchory.asc`; save it 
 
 ## Publishing from a producer
 
-A release workflow does three things after it has built the `.deb` files and published them as release assets:
+A release workflow must meet these requirements, after it has built the `.deb` files and published them as release assets:
 
-1. The `.deb` files carry authoritative control data. `Package` must be granted to the repository (see below), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A package of kind `per-release` must have a version ending in `~ubuntuNN.NN` (22.04, 24.04 or 26.04) and goes to that release's suite only. A package of kind `any-release` goes to all suites.
-2. Each `.deb` is attested with `actions/attest-build-provenance` in the same workflow run.
-3. A job calls `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
+1. The `.deb` files carry authoritative control data. `Package` must be granted to the repository (see below) and be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A package of kind `per-release` must have a version ending in `~ubuntuNN.NN` (22.04, 24.04 or 26.04) and goes to that release's suite only. A package of kind `any-release` goes to all suites.
+2. Each `.deb` must be attested with `actions/attest-build-provenance` in the same workflow run.
+3. A job must call `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
 
 The Worker checks that the token's workflow is the one in the allowlist, running from a tag push (`job_workflow_ref` must be that workflow file at the tag). The publish job must therefore live in the allowlisted workflow file itself, not in a reusable workflow.
 
@@ -60,7 +60,7 @@ publish-deb:
         for deb in debs/*.deb; do
           name=$(basename "$deb")
           digest=$(sha256sum "$deb" | cut -d' ' -f1)
-          gh api "repos/${{ github.repository }}/attestations/sha256:$digest" \
+          gh api "repos/$GITHUB_REPOSITORY/attestations/sha256:$digest" \
             | jq -e --arg name "$name" \
                 'first(.attestations[] | select(.bundle.verificationMaterial.tlogEntries | length > 0) | .bundle)
                  | {name: $name, bundle: .}' > "assets/$name.json"
@@ -109,8 +109,18 @@ Add an entry to `producers` in `allowlist.json` and open a pull request:
 - `repository_id` is the numeric GitHub repository id (`gh api repos/owner/name --jq .id`); both it and `repository` must match the token.
 - `workflow` is the path of the workflow file that runs the publish job.
 - `packages` maps each package name the repository may publish to `per-release` or `any-release`.
+- Package names must match `^[a-z0-9][a-z0-9+.-]*$`; the allowlist fails to load otherwise.
 - A `(repository_id, workflow)` pair appears once, and a package name belongs to exactly one producer. The file fails to parse otherwise and the Worker will not start.
-- `admins` lists the workflow that may yank and rebuild (`admin.yml` in this repository, environment `admin`).
+- `admins` lists the workflows that may yank and rebuild. An entry needs the same three fields plus `environment`, and is accepted only for a `workflow_dispatch` run on `refs/heads/main` in that environment:
+
+```json
+{
+  "repository_id": "123456789",
+  "repository": "owner/name",
+  "workflow": ".github/workflows/admin.yml",
+  "environment": "admin"
+}
+```
 
 The Worker deploys on every push to `main` from the `production` environment, which needs approval.
 
@@ -122,6 +132,8 @@ Run the `admin` workflow (Actions, "Run workflow", on `main`) and approve the `a
 
 - `yank` / `unyank`: `package`, the full `version` (for example `1.2.3-1~ubuntu24.04`) and `architecture`.
 - `rebuild`: regenerates the indexes of all suites; the other inputs are ignored. Use it if an index was left behind by a failed publish.
+
+Admin endpoints answer 400 for a bad body, 403 for a token that is not an admin token, and 404 when no such record exists (yank). An unknown path is 404 and a non-POST request 405.
 
 ## Keys
 
