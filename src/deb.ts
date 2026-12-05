@@ -114,6 +114,7 @@ async function controlTar(name: string, data: Uint8Array): Promise<Uint8Array> {
 }
 
 function tarFile(tar: Uint8Array, wanted: string[]): Uint8Array {
+  let found: Uint8Array | undefined;
   let off = 0;
   while (off + TAR_BLOCK <= tar.length) {
     const header = tar.subarray(off, off + TAR_BLOCK);
@@ -124,10 +125,15 @@ function tarFile(tar: Uint8Array, wanted: string[]): Uint8Array {
     const size = parseInt(sizeText, 8);
     const start = off + TAR_BLOCK;
     if (size > tar.length - start) throw new DebFormatError(`tar entry ${name} exceeds the archive`);
-    if (wanted.includes(name)) return tar.subarray(start, start + size);
+    const typeflag = header[156];
+    if (wanted.includes(name) && (typeflag === 0x30 || typeflag === 0)) {
+      if (found) throw new DebFormatError("ambiguous control file in control archive");
+      found = tar.subarray(start, start + size);
+    }
     off = start + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
   }
-  throw new DebFormatError("no control file in control archive");
+  if (!found) throw new DebFormatError("no control file in control archive");
+  return found;
 }
 
 function parseFields(text: string): [string, string][] {
@@ -151,17 +157,24 @@ export async function readControl(deb: Uint8Array): Promise<Control> {
   const tar = await controlTar(member.name, member.data);
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(tarFile(tar, ["./control", "control"]));
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(tarFile(tar, ["./control", "control"]));
   } catch (e) {
     if (e instanceof DebFormatError) throw e;
     throw new DebFormatError("control file is not valid UTF-8");
   }
   const fields = parseFields(text);
-  const get = (key: string) => fields.find(([k]) => k === key)?.[1];
+  // Field names match case-sensitively: a differently-cased name counts as missing (fails closed).
+  const get = (key: string) => {
+    const hits = fields.filter(([k]) => k === key);
+    if (hits.length > 1) throw new DebFormatError(`duplicate ${key} field`);
+    return hits[0]?.[1];
+  };
   const pkg = get("Package");
   const version = get("Version");
   const architecture = get("Architecture");
   if (!pkg || !version || !architecture) throw new DebFormatError("control lacks Package, Version or Architecture");
+  if (!/^[a-z0-9][a-z0-9+.-]+$/.test(pkg)) throw new DebFormatError(`invalid package name ${pkg.slice(0, 40)}`);
+  if (!/^[0-9][A-Za-z0-9.+~:-]*$/.test(version)) throw new DebFormatError(`invalid version ${version.slice(0, 40)}`);
   if (architecture !== "amd64" && architecture !== "arm64") {
     throw new DebFormatError(`unsupported architecture ${architecture}`);
   }
@@ -173,9 +186,12 @@ const RELEASE_SUITE: Record<string, Suite> = { "22.04": "jammy", "24.04": "noble
 
 export function suitesFor(control: Control, kind: PackageKind): Suite[] {
   if (kind === "any-release") return [...ALL_SUITES];
+  if ((control.version.match(/~ubuntu\d+\.\d+/g) ?? []).length > 1) {
+    throw new DebFormatError(`version ${control.version} has several ~ubuntuNN.NN suffixes`);
+  }
   const release = /~ubuntu(\d+\.\d+)$/.exec(control.version)?.[1];
-  if (!release) throw new Error(`version ${control.version} has no ~ubuntuNN.NN suffix`);
+  if (!release) throw new DebFormatError(`version ${control.version} has no ~ubuntuNN.NN suffix`);
   const suite = RELEASE_SUITE[release];
-  if (!suite) throw new Error(`no suite for Ubuntu ${release}`);
+  if (!suite) throw new DebFormatError(`no suite for Ubuntu ${release}`);
   return [suite];
 }

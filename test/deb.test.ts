@@ -29,13 +29,13 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function tar(entries: [string, Uint8Array][], claimedSize?: number): Uint8Array {
+function tar(entries: [string, Uint8Array][], claimedSize?: number, typeflag = "0"): Uint8Array {
   const parts: Uint8Array[] = [];
   for (const [name, data] of entries) {
     const header = new Uint8Array(512);
     header.set(enc.encode(name));
     header.set(enc.encode(`${(claimedSize ?? data.length).toString(8).padStart(11, "0")}\0`), 124);
-    header[156] = "0".charCodeAt(0);
+    header[156] = typeflag.charCodeAt(0);
     parts.push(header, data, new Uint8Array((512 - (data.length % 512)) % 512));
   }
   parts.push(new Uint8Array(1024));
@@ -118,6 +118,43 @@ describe("readControl", () => {
     await expect(readControl(await debWith(tar([["./control", text("Package: x\n")]])))).rejects.toThrow(DebFormatError);
   });
 
+  const bad = async (body: string) =>
+    expect(readControl(await debWith(tar([["./control", text(body)]])))).rejects.toThrow(DebFormatError);
+
+  it("refuses malformed Package and Version values", async () => {
+    await bad(CONTROL.replace("Package: demo", "Package: a/b"));
+    await bad(CONTROL.replace("Package: demo", "Package: ../x"));
+    await bad(CONTROL.replace("Package: demo", "Package: Demo"));
+    await bad(CONTROL.replace("Package: demo", "Package: a"));
+    await bad(CONTROL.replace("Version: 1.0~ubuntu24.04", "Version: 1.0\n continued"));
+    await bad(CONTROL.replace("Version: 1.0~ubuntu24.04", "Version: 1 0"));
+    await bad(CONTROL.replace("Version: 1.0~ubuntu24.04", "Version: v1.0"));
+  });
+
+  it("refuses duplicate required fields", async () => {
+    await bad(CONTROL + "Package: other\n");
+    await bad(CONTROL + "Version: 2.0\n");
+    await bad(CONTROL + "Architecture: arm64\n");
+  });
+
+  it("matches field names case-sensitively", async () => {
+    await bad(CONTROL.replace("Package:", "package:"));
+  });
+
+  it("refuses a BOM", async () => {
+    await bad("\uFEFF" + CONTROL);
+  });
+
+  it("accepts only regular files as the control entry", async () => {
+    const d = await debWith(tar([["./control", text(CONTROL)]], undefined, "2"));
+    await expect(readControl(d)).rejects.toThrow(DebFormatError);
+  });
+
+  it("refuses two entries named control", async () => {
+    const d = await debWith(tar([["./control", text(CONTROL)], ["control", text(CONTROL)]]));
+    await expect(readControl(d)).rejects.toThrow(/ambiguous/);
+  });
+
   it("refuses a tar header claiming more bytes than exist", async () => {
     const d = await debWith(tar([["./control", text(CONTROL)]], 100000));
     await expect(readControl(d)).rejects.toThrow(DebFormatError);
@@ -161,6 +198,15 @@ describe("suitesFor", () => {
   it("throws for per-release without a suffix or with an unknown release", () => {
     expect(() => suitesFor(control("0.1.1"), "per-release")).toThrow();
     expect(() => suitesFor(control("0.1.1~ubuntu20.04"), "per-release")).toThrow();
+  });
+
+  it("throws DebFormatError for bad per-release versions", () => {
+    expect(() => suitesFor(control("0.1.1"), "per-release")).toThrow(DebFormatError);
+    expect(() => suitesFor(control("0.1.1~ubuntu20.04"), "per-release")).toThrow(DebFormatError);
+  });
+
+  it("refuses several ubuntu suffixes", () => {
+    expect(() => suitesFor(control("1.0~ubuntu24.04~ubuntu26.04"), "per-release")).toThrow(DebFormatError);
   });
 
   it("puts any-release packages in all suites", () => {
