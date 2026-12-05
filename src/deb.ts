@@ -1,0 +1,181 @@
+import { Decompress } from "fzstd";
+import type { PackageKind } from "./allowlist";
+
+export type Arch = "amd64" | "arm64";
+export type Suite = "jammy" | "noble" | "resolute";
+
+export type Control = {
+  fields: [string, string][];
+  package: string;
+  version: string;
+  architecture: Arch;
+};
+
+export class DebFormatError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DebFormatError";
+  }
+}
+
+// Control archives are a few KB; anything larger is not a control archive.
+const MAX_CONTROL_BYTES = 1024 * 1024;
+const AR_MAGIC = "!<arch>\n";
+const AR_HEADER = 60;
+const TAR_BLOCK = 512;
+
+const latin1 = new TextDecoder("latin1");
+
+function field(buf: Uint8Array, start: number, end: number): string {
+  return latin1.decode(buf.subarray(start, end));
+}
+
+function arControlMember(deb: Uint8Array): { name: string; data: Uint8Array } {
+  if (deb.length < AR_MAGIC.length || field(deb, 0, AR_MAGIC.length) !== AR_MAGIC) {
+    throw new DebFormatError("not an ar archive");
+  }
+  let off = AR_MAGIC.length;
+  while (off < deb.length) {
+    if (off + AR_HEADER > deb.length) throw new DebFormatError("truncated ar header");
+    if (field(deb, off + 58, off + 60) !== "`\n") throw new DebFormatError("bad ar header");
+    const name = field(deb, off, off + 16).trim().replace(/\/$/, "");
+    const sizeText = field(deb, off + 48, off + 58).trim();
+    if (!/^\d+$/.test(sizeText)) throw new DebFormatError("bad ar member size");
+    const size = Number(sizeText);
+    const start = off + AR_HEADER;
+    if (size > deb.length - start) throw new DebFormatError(`ar member ${name} exceeds the archive`);
+    if (name.startsWith("control.tar")) return { name, data: deb.subarray(start, start + size) };
+    off = start + size + (size % 2);
+  }
+  throw new DebFormatError("no control.tar member");
+}
+
+async function gunzipBounded(data: Uint8Array): Promise<Uint8Array> {
+  const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_CONTROL_BYTES) throw new DebFormatError("control archive larger than 1 MiB");
+      chunks.push(value);
+    }
+  } catch (e) {
+    await reader.cancel().catch(() => {});
+    if (e instanceof DebFormatError) throw e;
+    throw new DebFormatError("corrupt gzip control archive");
+  }
+  return join(chunks, total);
+}
+
+function unzstdBounded(data: Uint8Array): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    const stream = new Decompress((chunk) => {
+      total += chunk.length;
+      if (total > MAX_CONTROL_BYTES) throw new DebFormatError("control archive larger than 1 MiB");
+      chunks.push(chunk);
+    });
+    stream.push(data, true);
+  } catch (e) {
+    if (e instanceof DebFormatError) throw e;
+    throw new DebFormatError("corrupt zstd control archive");
+  }
+  return join(chunks, total);
+}
+
+function join(chunks: Uint8Array[], total: number): Uint8Array {
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
+async function controlTar(name: string, data: Uint8Array): Promise<Uint8Array> {
+  switch (name) {
+    case "control.tar.zst":
+      return unzstdBounded(data);
+    case "control.tar.gz":
+      return gunzipBounded(data);
+    case "control.tar":
+      if (data.length > MAX_CONTROL_BYTES) throw new DebFormatError("control archive larger than 1 MiB");
+      return data;
+    case "control.tar.xz":
+      throw new DebFormatError("xz-compressed control archives are unsupported");
+    default:
+      throw new DebFormatError(`unsupported control member ${name}`);
+  }
+}
+
+function tarFile(tar: Uint8Array, wanted: string[]): Uint8Array {
+  let off = 0;
+  while (off + TAR_BLOCK <= tar.length) {
+    const header = tar.subarray(off, off + TAR_BLOCK);
+    if (header.every((b) => b === 0)) break;
+    const name = field(header, 0, 100).split("\0")[0];
+    const sizeText = field(header, 124, 136).replace(/[\0 ]+$/, "").trim();
+    if (!/^[0-7]+$/.test(sizeText)) throw new DebFormatError("bad tar entry size");
+    const size = parseInt(sizeText, 8);
+    const start = off + TAR_BLOCK;
+    if (size > tar.length - start) throw new DebFormatError(`tar entry ${name} exceeds the archive`);
+    if (wanted.includes(name)) return tar.subarray(start, start + size);
+    off = start + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
+  }
+  throw new DebFormatError("no control file in control archive");
+}
+
+function parseFields(text: string): [string, string][] {
+  const fields: [string, string][] = [];
+  for (const line of text.split("\n")) {
+    if (line === "") continue;
+    if (line.startsWith(" ") || line.startsWith("\t")) {
+      if (fields.length === 0) throw new DebFormatError("continuation line before first field");
+      fields[fields.length - 1][1] += `\n${line}`;
+      continue;
+    }
+    const colon = line.indexOf(":");
+    if (colon <= 0) throw new DebFormatError(`malformed control line: ${line.slice(0, 40)}`);
+    fields.push([line.slice(0, colon), line.slice(colon + 1).trim()]);
+  }
+  return fields;
+}
+
+export async function readControl(deb: Uint8Array): Promise<Control> {
+  const member = arControlMember(deb);
+  const tar = await controlTar(member.name, member.data);
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(tarFile(tar, ["./control", "control"]));
+  } catch (e) {
+    if (e instanceof DebFormatError) throw e;
+    throw new DebFormatError("control file is not valid UTF-8");
+  }
+  const fields = parseFields(text);
+  const get = (key: string) => fields.find(([k]) => k === key)?.[1];
+  const pkg = get("Package");
+  const version = get("Version");
+  const architecture = get("Architecture");
+  if (!pkg || !version || !architecture) throw new DebFormatError("control lacks Package, Version or Architecture");
+  if (architecture !== "amd64" && architecture !== "arm64") {
+    throw new DebFormatError(`unsupported architecture ${architecture}`);
+  }
+  return { fields, package: pkg, version, architecture };
+}
+
+const ALL_SUITES: Suite[] = ["jammy", "noble", "resolute"];
+const RELEASE_SUITE: Record<string, Suite> = { "22.04": "jammy", "24.04": "noble", "26.04": "resolute" };
+
+export function suitesFor(control: Control, kind: PackageKind): Suite[] {
+  if (kind === "any-release") return [...ALL_SUITES];
+  const release = /~ubuntu(\d+\.\d+)$/.exec(control.version)?.[1];
+  if (!release) throw new Error(`version ${control.version} has no ~ubuntuNN.NN suffix`);
+  const suite = RELEASE_SUITE[release];
+  if (!suite) throw new Error(`no suite for Ubuntu ${release}`);
+  return [suite];
+}
