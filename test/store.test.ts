@@ -42,6 +42,8 @@ describe("keys", () => {
   it("uses the Debian pool prefix and a digest directory", () => {
     expect(poolKey("foo", "1.0", "amd64", "ab")).toBe("pool/main/f/foo/ab/foo_1.0_amd64.deb");
     expect(poolKey("libfoo", "1.0", "arm64", "ab")).toBe("pool/main/libf/libfoo/ab/libfoo_1.0_arm64.deb");
+    expect(poolKey("lib", "1.0", "amd64", "ab")).toBe("pool/main/l/lib/ab/lib_1.0_amd64.deb");
+    expect(poolKey("foo", "1:2.0", "amd64", "ab")).toBe("pool/main/f/foo/ab/foo_2.0_amd64.deb");
     expect(recordKey("foo", "1.0", "amd64")).toBe("state/records/foo/1.0/amd64.json");
   });
 });
@@ -87,6 +89,42 @@ describe("putPackage", () => {
     expect(ok).toHaveLength(1);
     expect(bad).toHaveLength(1);
     expect((bad[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConflictError);
+    const stored = JSON.parse(await (await e.BUCKET.get(recordKey("pd", "1.0", "amd64")))!.text());
+    const [win, lose] = stored.sha256 === ra.sha256 ? [[ra, a], [rb, b]] as const : [[rb, b], [ra, a]] as const;
+    expect(stored.sha256).toBe(win[0].sha256);
+    expect(await (await e.BUCKET.get(win[0].filename))!.text()).toBe(new TextDecoder().decode(win[1]));
+    expect(await e.BUCKET.head(lose[0].filename)).not.toBeNull();
+  });
+
+  describe("lost create-only race", () => {
+    const racing = (competing: PackageRecord) => {
+      const key = recordKey(competing.package, competing.version, competing.architecture);
+      const bucket = new Proxy(e.BUCKET, {
+        get(target, prop) {
+          if (prop === "put") {
+            return async (k: string, ...rest: unknown[]) => {
+              if (k === key) await target.put(k, JSON.stringify(competing));
+              return (target.put as (...a: unknown[]) => Promise<unknown>)(k, ...rest);
+            };
+          }
+          const v = Reflect.get(target, prop);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      });
+      return { BUCKET: bucket as R2Bucket, SIGNING_KEY: "" };
+    };
+
+    it("conflicts when the competitor has another digest", async () => {
+      const a = enc.encode("ra");
+      const b = enc.encode("rb");
+      await expect(putPackage(racing(await rec("ph", "1.0", b)), await rec("ph", "1.0", a), a)).rejects.toBeInstanceOf(ConflictError);
+    });
+
+    it("is unchanged when the competitor has the same digest", async () => {
+      const a = enc.encode("rs");
+      const r = await rec("pi", "1.0", a);
+      expect(await putPackage(racing({ ...r, publishedBy: "other" }), r, a)).toBe("unchanged");
+    });
   });
 
   it("the create-only condition refuses an existing key in this runtime", async () => {
@@ -100,6 +138,8 @@ describe("putPackage", () => {
     const body = enc.encode("g");
     await expect(putPackage(e, await rec("pe", "1.0", body, { sha256: "0".repeat(64) }), body)).rejects.toThrow();
     await expect(putPackage(e, await rec("pe", "1.0", body, { size: 99 }), body)).rejects.toThrow();
+    await expect(setYanked(e, "", "1.0", "amd64", true)).rejects.toThrow();
+    await expect(setYanked(e, "p", "1/0", "amd64", true)).rejects.toThrow();
     await expect(putPackage(e, await rec("pe/x", "1.0", body), body)).rejects.toThrow();
   });
 });
@@ -132,6 +172,15 @@ describe("listRecords", () => {
     const all = await listRecords(e);
     expect(all.filter((x) => x.package === "pg")).toHaveLength(1005);
   }, 60000);
+
+  it("fails closed on a valid record that disagrees with its key", async () => {
+    const r = await rec("other", "1.0", enc.encode("m"));
+    await e.BUCKET.put("state/records/liar/1.0/amd64.json", JSON.stringify(r));
+    await expect(listRecords(e)).rejects.toThrow();
+    await e.BUCKET.put("state/records/liar/1.0/amd64.json", JSON.stringify({ package: "liar" }));
+    await expect(listRecords(e)).rejects.toThrow();
+    await e.BUCKET.delete("state/records/liar/1.0/amd64.json");
+  });
 
   it("fails closed on an unparsable record", async () => {
     await e.BUCKET.put("state/records/bad/1.0/amd64.json", "{nope");

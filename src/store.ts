@@ -33,8 +33,10 @@ const RECORDS_PREFIX = "state/records/";
 const YANK_ATTEMPTS = 5;
 
 export function poolKey(pkg: string, version: string, arch: string, sha256: string): string {
-  const prefix = pkg.startsWith("lib") ? pkg.slice(0, 4) : pkg.slice(0, 1);
-  return `pool/main/${prefix}/${pkg}/${sha256}/${pkg}_${version}_${arch}.deb`;
+  const prefix = pkg.startsWith("lib") && pkg.length > 3 ? pkg.slice(0, 4) : pkg.slice(0, 1);
+  // Debian drops the epoch from file names; the record key keeps the full version (":" is legal in R2 keys).
+  const fileVersion = version.slice(version.indexOf(":") + 1);
+  return `pool/main/${prefix}/${pkg}/${sha256}/${pkg}_${fileVersion}_${arch}.deb`;
 }
 
 export function recordKey(pkg: string, version: string, arch: string): string {
@@ -46,14 +48,45 @@ async function sha256Hex(body: Uint8Array): Promise<string> {
   return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function assertKeyParts(...parts: string[]): void {
+  for (const part of parts) {
+    if (part === "" || part.includes("/")) throw new Error(`invalid key component: ${part}`);
+  }
+}
+
+function parseRecord(key: string, raw: unknown): PackageRecord {
+  const r = raw as Partial<Record<keyof PackageRecord, unknown>> | null;
+  const str = (v: unknown) => typeof v === "string";
+  const ok =
+    r !== null &&
+    typeof r === "object" &&
+    str(r.package) &&
+    str(r.version) &&
+    str(r.architecture) &&
+    str(r.sha256) &&
+    typeof r.size === "number" &&
+    str(r.filename) &&
+    Array.isArray(r.suites) &&
+    r.suites.every(str) &&
+    Array.isArray(r.control) &&
+    r.control.every((c) => Array.isArray(c) && c.length === 2 && str(c[0]) && str(c[1])) &&
+    typeof r.yanked === "boolean" &&
+    str(r.publishedAt) &&
+    str(r.publishedBy);
+  if (!ok) throw new Error(`malformed record ${key}`);
+  const rec = r as unknown as PackageRecord;
+  if (key !== recordKey(rec.package, rec.version, rec.architecture)) {
+    throw new Error(`record ${key} does not match its contents`);
+  }
+  return rec;
+}
+
 export async function putPackage(
   env: Env,
   rec: PackageRecord,
   body: Uint8Array,
 ): Promise<"created" | "unchanged"> {
-  for (const part of [rec.package, rec.version, rec.architecture]) {
-    if (part === "" || part.includes("/")) throw new Error(`invalid key component: ${part}`);
-  }
+  assertKeyParts(rec.package, rec.version, rec.architecture);
   if (rec.size !== body.length) throw new Error("record size does not match the body");
   if (rec.sha256 !== (await sha256Hex(body))) throw new Error("record sha256 does not match the body");
   if (rec.filename !== poolKey(rec.package, rec.version, rec.architecture, rec.sha256)) {
@@ -86,6 +119,7 @@ export async function setYanked(
   arch: string,
   yanked: boolean,
 ): Promise<void> {
+  assertKeyParts(pkg, version, arch);
   const key = recordKey(pkg, version, arch);
   for (let attempt = 0; attempt < YANK_ATTEMPTS; attempt++) {
     const obj = await env.BUCKET.get(key);
@@ -99,6 +133,7 @@ export async function setYanked(
   throw new Error(`could not update ${key}: too many concurrent writers`);
 }
 
+// One get per record (serial): mind the Workers subrequest limit when calling this.
 export async function listRecords(env: Env): Promise<PackageRecord[]> {
   const records: PackageRecord[] = [];
   let cursor: string | undefined;
@@ -107,7 +142,7 @@ export async function listRecords(env: Env): Promise<PackageRecord[]> {
     for (const o of page.objects) {
       const obj = await env.BUCKET.get(o.key);
       if (!obj) throw new Error(`record ${o.key} disappeared while listing`);
-      records.push((await obj.json()) as PackageRecord);
+      records.push(parseRecord(o.key, await obj.json()));
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
