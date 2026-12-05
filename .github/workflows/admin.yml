@@ -1,0 +1,79 @@
+# Yank, unyank or rebuild through the publisher. The Worker accepts this workflow only from main,
+# in the `admin` environment, so the environment's reviewers gate every run.
+name: admin
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Action to run
+        type: choice
+        required: true
+        options: [yank, unyank, rebuild]
+      package:
+        description: Package name (yank, unyank)
+        type: string
+        required: false
+      version:
+        description: Full version, e.g. 0.1.1-1~ubuntu24.04 (yank, unyank)
+        type: string
+        required: false
+      architecture:
+        description: Architecture (yank, unyank; ignored for rebuild)
+        type: choice
+        options: [amd64, arm64]
+        default: amd64
+
+permissions: {}
+
+jobs:
+  admin:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: admin
+    permissions:
+      id-token: write
+    steps:
+      - name: Call the publisher
+        env:
+          ACTION: ${{ inputs.action }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          ARCHITECTURE: ${{ inputs.architecture }}
+        run: |
+          set -euo pipefail
+          case "$ACTION" in
+            yank | unyank)
+              if [ -z "$PACKAGE" ] || [ -z "$VERSION" ]; then
+                echo "package and version are required for $ACTION" >&2
+                exit 1
+              fi
+              path=/v1/yank
+              yanked=false
+              [ "$ACTION" = yank ] && yanked=true
+              body=$(jq -n --arg package "$PACKAGE" --arg version "$VERSION" --arg architecture "$ARCHITECTURE" \
+                --argjson yanked "$yanked" \
+                '{package: $package, version: $version, architecture: $architecture, yanked: $yanked}')
+              ;;
+            rebuild)
+              path=/v1/rebuild
+              body='{}'
+              ;;
+            *)
+              echo "unknown action" >&2
+              exit 1
+              ;;
+          esac
+
+          token=$(curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=deb.matchory.net" | jq -er .value)
+          echo "::add-mask::$token"
+
+          curl --fail-with-body --silent --show-error \
+            -X POST "https://publish.deb.matchory.net$path" \
+            -H "Authorization: Bearer $token" \
+            -H "Content-Type: application/json" \
+            --data "$body"
+          echo
