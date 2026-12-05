@@ -195,11 +195,6 @@ describe("suitesFor", () => {
     expect(suitesFor(c, "per-release")).toEqual(["resolute"]);
   });
 
-  it("throws for per-release without a suffix or with an unknown release", () => {
-    expect(() => suitesFor(control("0.1.1"), "per-release")).toThrow();
-    expect(() => suitesFor(control("0.1.1~ubuntu20.04"), "per-release")).toThrow();
-  });
-
   it("throws DebFormatError for bad per-release versions", () => {
     expect(() => suitesFor(control("0.1.1"), "per-release")).toThrow(DebFormatError);
     expect(() => suitesFor(control("0.1.1~ubuntu20.04"), "per-release")).toThrow(DebFormatError);
