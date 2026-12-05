@@ -1,6 +1,6 @@
 // dpkg's version ordering: [epoch:]upstream[-revision].
 function order(c: string | undefined): number {
-  if (c === undefined || c === "") return 0;
+  if (c === undefined || c === "" || /\d/.test(c)) return 0;
   if (c === "~") return -1;
   if (/[A-Za-z]/.test(c)) return c.charCodeAt(0);
   return c.charCodeAt(0) + 256;

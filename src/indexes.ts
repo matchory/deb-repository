@@ -96,11 +96,15 @@ export async function syncPlainFiles(env: Env, suite: Suite): Promise<void> {
     // openpgp.js sets `signature` at runtime but its typings omit it.
     const signature = (clear as unknown as { signature: openpgp.Signature }).signature.armor();
     await env.BUCKET.put(`${dists}/Release.gpg`, signature);
-    for (const m of release.matchAll(/^ ([0-9a-f]{64}) \d+ (main\/binary-[^/]+\/Packages(?:\.gz)?)$/gm)) {
-      const [, hex, path] = m;
+    for (const m of release.matchAll(/^ ([0-9a-f]{64}) (\d+) (main\/binary-[^/]+\/Packages(?:\.gz)?)$/gm)) {
+      const [, hex, size, path] = m;
       const byHash = await env.BUCKET.get(`${dists}/${path.replace(/[^/]+$/, "")}by-hash/SHA256/${hex}`);
       if (!byHash) throw new Error(`by-hash object for ${path} is missing`);
-      await env.BUCKET.put(`${dists}/${path}`, await byHash.arrayBuffer());
+      const bytes = new Uint8Array(await byHash.arrayBuffer());
+      if (bytes.length !== Number(size) || (await sha256Hex(bytes)) !== hex) {
+        throw new Error(`by-hash object for ${path} does not match the InRelease`);
+      }
+      await env.BUCKET.put(`${dists}/${path}`, bytes);
     }
     const now = await env.BUCKET.head(`${dists}/InRelease`);
     if (now?.etag === live.etag) return;

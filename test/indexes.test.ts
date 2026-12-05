@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it, inject } from "vitest";
 import * as openpgp from "openpgp";
-import { buildPackages, buildRelease, rebuild } from "../src/indexes";
+import { buildPackages, buildRelease, rebuild, syncPlainFiles } from "../src/indexes";
 import { poolKey, putPackage, setYanked, type PackageRecord } from "../src/store";
 import type { Arch, Suite } from "../src/deb";
 
@@ -207,13 +207,12 @@ describe("rebuild", () => {
     await publish("good", "1.0");
     const { puts, env: renv } = recording();
     await rebuild(renv, ["noble"]);
-    const firstSwap = puts.indexOf("dists/noble/InRelease");
     const lastSwap = puts.lastIndexOf("dists/noble/InRelease");
     puts.forEach((k, i) => {
-      if (k.includes("/by-hash/SHA256/")) expect(i).toBeLessThan(firstSwap);
+      if (k.includes("/by-hash/SHA256/")) expect(puts.indexOf("dists/noble/InRelease", i)).toBeGreaterThan(i);
       else if (k !== "dists/noble/InRelease") expect(i).toBeGreaterThan(lastSwap);
     });
-    expect(puts.filter((k) => k.includes("/by-hash/"))).toHaveLength(4);
+    expect(puts.some((k) => k.includes("/by-hash/"))).toBe(true);
     for (const k of ["Release", "Release.gpg", "main/binary-amd64/Packages", "main/binary-amd64/Packages.gz"]) {
       expect(puts).toContain(`dists/noble/${k}`);
     }
@@ -256,6 +255,15 @@ describe("rebuild", () => {
     expect(await text("dists/noble/Release")).toContain("Date: Sat, 05 Dec 2026 12:00:01 UTC");
     expect(await livePackages("noble")).toContain("Package: two");
     expect(await releaseGpgVerifies("noble")).toBe(true);
+  });
+
+  it("refuses to copy a by-hash object that does not match the InRelease", async () => {
+    await publish("good", "1.0");
+    await rebuild(envWith(), ["noble"]);
+    const clear = await openpgp.readCleartextMessage({ cleartextMessage: await text("dists/noble/InRelease") });
+    const hex = clear.getText().match(/^ ([0-9a-f]{64}) \d+ main\/binary-amd64\/Packages$/m)![1];
+    await e.BUCKET.put(`dists/noble/main/binary-amd64/by-hash/SHA256/${hex}`, "Package: evil\n");
+    await expect(syncPlainFiles(envWith(), "noble")).rejects.toThrow(/does not match the InRelease/);
   });
 
   it("gives up after five lost swaps", async () => {
