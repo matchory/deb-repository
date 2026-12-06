@@ -90,8 +90,8 @@ Success is `200` with `{"results": [{"name", "status": "created" | "unchanged"}]
 | 403 | Caller not in the allowlist, tag not matching the token, or a package not granted to the repository | no |
 | 409 | The version already exists with another digest | no; ship a new version |
 | 413 | A `.deb` or the set of assets is too large | no |
-| 422 | Asset missing from the release, provenance does not verify, malformed `.deb`, version does not match the tag, or the same package, version and architecture twice | no, after fixing the cause; a release that was not yet readable can be retried |
-| 502 | Download from GitHub failed or returned no `Content-Length` | yes |
+| 422 | Asset missing from the release, provenance does not verify (see [Sigstore trust root](#sigstore-trust-root) if every attestation fails), malformed `.deb`, version does not match the tag, or the same package, version and architecture twice | no, after fixing the cause; a release that was not yet readable can be retried |
+| 502 | Download from GitHub failed or returned no `Content-Length`, or GitHub's token signing keys could not be fetched | yes |
 
 ## Adding a producer
 
@@ -109,8 +109,7 @@ Add an entry to `producers` in `allowlist.json` and open a pull request:
 - `repository_id` is the numeric GitHub repository id (`gh api repos/owner/name --jq .id`); both it and `repository` must match the token.
 - `workflow` is the path of the workflow file that runs the publish job.
 - `packages` maps each package name the repository may publish to `per-release` or `any-release`.
-- Package names must match `^[a-z0-9][a-z0-9+.-]*$`; the allowlist fails to load otherwise.
-- A `(repository_id, workflow)` pair appears once, and a package name belongs to exactly one producer. The file fails to parse otherwise and the Worker will not start.
+- Package names match `^[a-z0-9][a-z0-9+.-]+$` (two characters at least), a `(repository_id, workflow)` pair appears once, and a package name belongs to exactly one producer. The file fails to parse otherwise and the Worker will not start.
 - `admins` lists the workflows that may yank and rebuild. An entry needs the same three fields plus `environment`, and is accepted only for a `workflow_dispatch` run on `refs/heads/main` in that environment:
 
 ```json
@@ -141,6 +140,16 @@ The repository is signed with an ed25519 key. The primary key is kept offline. A
 
 Rotating the subkey: create a new signing subkey from the offline primary, export the new public key and replace `matchory.asc` with it, then `npx wrangler secret put SIGNING_KEY` with the new subkey. Clients need no change. Rotating the primary key means a new key file that every client has to install.
 
+## Sigstore trust root
+
+`src/trusted_root.json` is a snapshot of Sigstore's public-good trust root (Fulcio certificate authorities, Rekor transparency logs, CT logs) that the Worker verifies attestations against. When Sigstore adds a log or a certificate authority that the snapshot lacks, every publish fails with 422 `attestation does not verify`, even for correct attestations. Refresh it and deploy:
+
+```
+gh attestation trusted-root | head -n 1 | jq . > src/trusted_root.json
+```
+
+`gh` fetches the root through Sigstore's TUF repository, which verifies it; the first line of its output is the public-good root (the second is GitHub's own, which these attestations do not use). Review the diff, run the tests, and open a pull request.
+
 ## Development
 
 ```
@@ -149,4 +158,4 @@ npx vitest run
 npx tsc --noEmit
 ```
 
-The tests need `gpg` on `PATH`.
+The tests need `gpg` and `gpgv` on `PATH`.

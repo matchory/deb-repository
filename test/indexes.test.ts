@@ -273,4 +273,36 @@ describe("rebuild", () => {
     await expect(rebuild(renv, ["noble"])).rejects.toThrow(/could not publish noble: too many concurrent rebuilds/);
     expect(puts.filter((k) => k === "dists/noble/InRelease")).toHaveLength(5);
   });
+
+  it("lists the records once for all suites when no swap is lost", async () => {
+    await publish("one", "1.0");
+    let lists = 0;
+    const bucket = new Proxy(e.BUCKET, {
+      get(target, prop) {
+        if (prop === "list") lists++;
+        const v = Reflect.get(target, prop) as unknown;
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }) as R2Bucket;
+    await rebuild({ BUCKET: bucket, SIGNING_KEY: inject("testKeySecretSubkey") }, ["jammy", "noble", "resolute"]);
+    expect(lists).toBe(1);
+  });
+
+  it("a record published after the listing reaches a later suite's index: only the lost suite goes round again", async () => {
+    await publish("one", "1.0");
+    let raced = false;
+    const { puts, env: renv } = recording(async (key) => {
+      // While jammy is being written, after the shared listing, a racer publishes to noble and rebuilds it.
+      if (raced || !key.startsWith("dists/jammy/") || !key.includes("/by-hash/")) return;
+      raced = true;
+      await publish("two", "1.0");
+      await rebuild(envWith(), ["noble"]);
+    });
+    await rebuild(renv, ["jammy", "noble"]);
+
+    expect(await livePackages("noble")).toContain("Package: two");
+    expect(puts.filter((k) => k === "dists/jammy/InRelease")).toHaveLength(1);
+    expect(puts.filter((k) => k === "dists/noble/InRelease")).toHaveLength(2);
+    expect(await releaseGpgVerifies("noble")).toBe(true);
+  });
 });

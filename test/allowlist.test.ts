@@ -98,23 +98,23 @@ describe("parseAllowlist", () => {
     repository_id: "1",
     repository: "a/b",
     workflow: "w.yml",
-    packages: { p: "per-release" },
+    packages: { pp: "per-release" },
     ...over,
   });
 
   it("throws when a package is owned by two producers", () => {
     const value = { producers: [prod(), prod({ repository_id: "2", repository: "a/c" })], admins: [] };
-    expect(() => parseAllowlist(value)).toThrow(/package p/);
+    expect(() => parseAllowlist(value)).toThrow(/package pp/);
   });
 
   it("throws when two entries share repository_id and workflow", () => {
-    const value = { producers: [prod(), prod({ packages: { q: "per-release" } })], admins: [] };
+    const value = { producers: [prod(), prod({ packages: { qq: "per-release" } })], admins: [] };
     expect(() => parseAllowlist(value)).toThrow(/duplicate/);
     const admin = { repository_id: "1", repository: "a/b", workflow: "w.yml", environment: "admin" };
     expect(() => parseAllowlist({ producers: [], admins: [admin, admin] })).toThrow(/duplicate/);
   });
 
-  it.each(["", "a/b", "..", "Upper", "-lead", "sp ace"])("throws on package name %j", (name) => {
+  it.each(["", "a", "a/b", "..", "Upper", "-lead", "sp ace"])("throws on package name %j", (name) => {
     expect(() => parseAllowlist({ producers: [prod({ packages: { [name]: "per-release" } })], admins: [] })).toThrow(/package name/);
   });
 
@@ -133,7 +133,7 @@ describe("parseAllowlist", () => {
     ["not an object", null],
     ["missing producers", { admins: [] }],
     ["producer without repository_id", { producers: [{ repository: "a/b", workflow: "w", packages: {} }], admins: [] }],
-    ["unknown package kind", { producers: [{ repository_id: "1", repository: "a/b", workflow: "w", packages: { p: "sometimes" } }], admins: [] }],
+    ["unknown package kind", { producers: [{ repository_id: "1", repository: "a/b", workflow: "w", packages: { pp: "sometimes" } }], admins: [] }],
     ["admin without environment", { producers: [], admins: [{ repository_id: "1", repository: "a/b", workflow: "w" }] }],
   ])("throws on %s", (_name, value) => {
     expect(() => parseAllowlist(value)).toThrow();

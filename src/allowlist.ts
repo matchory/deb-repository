@@ -27,7 +27,8 @@ function entry(v: unknown, where: string): Entry {
   };
 }
 
-const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]*$/;
+// Debian policy: at least two characters, as readControl enforces.
+const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]+$/;
 
 function unique(entries: Entry[], where: string): void {
   const seen = new Set<string>();

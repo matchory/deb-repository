@@ -1,4 +1,4 @@
-import { jwtVerify, type JWTVerifyGetKey } from "jose";
+import { errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 export const ISSUER = "https://token.actions.githubusercontent.com";
 export const JWKS_URL = `${ISSUER}/.well-known/jwks`;
@@ -13,6 +13,14 @@ export type GithubClaims = {
   environment?: string;
 };
 
+// GitHub's key set could not be fetched or read: not the token's fault, so the caller may retry.
+export class KeySetUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super("GitHub's token signing keys are unavailable", { cause });
+    this.name = "KeySetUnavailableError";
+  }
+}
+
 const REQUIRED = ["repository", "repository_id", "job_workflow_ref", "ref", "event_name"] as const;
 
 export async function verifyGithubToken(
@@ -20,7 +28,22 @@ export async function verifyGithubToken(
   jwks: JWTVerifyGetKey,
   now: Date = new Date(),
 ): Promise<GithubClaims> {
-  const { payload } = await jwtVerify(token, jwks, {
+  const keys: JWTVerifyGetKey = async (header, input) => {
+    try {
+      return await jwks(header, input);
+    } catch (e) {
+      // A key the set does not hold, or cannot pick, is the token's fault; a failed fetch or bad response is not.
+      if (
+        e instanceof errors.JWKSNoMatchingKey ||
+        e instanceof errors.JWKSMultipleMatchingKeys ||
+        e instanceof errors.JOSENotSupported
+      ) {
+        throw e;
+      }
+      throw new KeySetUnavailableError(e);
+    }
+  };
+  const { payload } = await jwtVerify(token, keys, {
     issuer: ISSUER,
     audience: AUDIENCE,
     currentDate: now,

@@ -1,5 +1,6 @@
 import type { Arch, Suite } from "./deb";
 import type { Env } from "./env";
+import { sha256Hex } from "./http";
 import { signRelease } from "./sign";
 import { listRecords, type PackageRecord } from "./store";
 import { compareVersions } from "./version";
@@ -22,11 +23,6 @@ export function buildPackages(records: PackageRecord[], suite: Suite, arch: Arch
       return lines.join("\n") + "\n";
     })
     .join("\n");
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export async function buildRelease(
@@ -59,11 +55,15 @@ async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 // One attempt writes only content-addressed files, then tries the swap; a loser leaves nothing visible behind.
-async function attemptSuite(env: Env, suite: Suite, now: () => Date): Promise<boolean> {
+// `previous` must have been read before `records`, so a record written after the listing changes the etag.
+async function attemptSuite(
+  env: Env,
+  suite: Suite,
+  previous: R2Object | null,
+  records: PackageRecord[],
+  now: () => Date,
+): Promise<boolean> {
   const dists = `dists/${suite}`;
-  const previous = await env.BUCKET.head(`${dists}/InRelease`);
-
-  const records = await listRecords(env);
   const files: { path: string; bytes: Uint8Array }[] = [];
   for (const arch of ARCHS) {
     const packages = enc.encode(buildPackages(records, suite, arch));
@@ -112,13 +112,19 @@ export async function syncPlainFiles(env: Env, suite: Suite): Promise<void> {
   throw new Error(`could not sync ${suite}: InRelease keeps changing`);
 }
 
+// The records are listed once per round for all pending suites; only suites that lost their swap go round again.
 export async function rebuild(env: Env, suites: Suite[], now: () => Date = () => new Date()): Promise<void> {
-  for (const suite of suites) {
-    let swapped = false;
-    for (let attempt = 0; attempt < MAX_ATTEMPTS && !swapped; attempt++) {
-      swapped = await attemptSuite(env, suite, now);
+  let pending = [...suites];
+  for (let attempt = 0; attempt < MAX_ATTEMPTS && pending.length > 0; attempt++) {
+    const previous: (R2Object | null)[] = [];
+    for (const suite of pending) previous.push(await env.BUCKET.head(`dists/${suite}/InRelease`));
+    const records = await listRecords(env);
+    const lost: Suite[] = [];
+    for (const [i, suite] of pending.entries()) {
+      if (!(await attemptSuite(env, suite, previous[i], records, now))) lost.push(suite);
     }
-    if (!swapped) throw new Error(`could not publish ${suite}: too many concurrent rebuilds`);
-    await syncPlainFiles(env, suite);
+    pending = lost;
   }
+  if (pending.length > 0) throw new Error(`could not publish ${pending.join(", ")}: too many concurrent rebuilds`);
+  for (const suite of suites) await syncPlainFiles(env, suite);
 }

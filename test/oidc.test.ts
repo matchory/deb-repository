@@ -1,6 +1,6 @@
-import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
+import { SignJWT, createLocalJWKSet, errors, exportJWK, generateKeyPair } from "jose";
 import { beforeAll, describe, expect, it } from "vitest";
-import { verifyGithubToken } from "../src/oidc";
+import { KeySetUnavailableError, verifyGithubToken } from "../src/oidc";
 
 const ISSUER = "https://token.actions.githubusercontent.com";
 const claims = {
@@ -132,5 +132,23 @@ describe("verifyGithubToken", () => {
     await expect(verifyGithubToken(token, async () => privateKey)).rejects.toMatchObject({
       code: "ERR_JOSE_ALG_NOT_ALLOWED",
     });
+  });
+
+  it("reports a key set that cannot be fetched as unavailable, not as a bad token", async () => {
+    const down = async () => {
+      throw new TypeError("network connection lost");
+    };
+    await expect(verifyGithubToken(await sign(), down)).rejects.toBeInstanceOf(KeySetUnavailableError);
+    const timeout = async () => {
+      throw new errors.JWKSTimeout();
+    };
+    await expect(verifyGithubToken(await sign(), timeout)).rejects.toBeInstanceOf(KeySetUnavailableError);
+  });
+
+  it("treats a key the set does not hold as a bad token", async () => {
+    const empty = async () => {
+      throw new errors.JWKSNoMatchingKey();
+    };
+    await expect(verifyGithubToken(await sign(), empty)).rejects.toBeInstanceOf(errors.JWKSNoMatchingKey);
   });
 });

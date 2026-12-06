@@ -1,5 +1,6 @@
 import type { Suite } from "./deb";
 import type { Env } from "./env";
+import { sha256Hex } from "./http";
 
 export type PackageRecord = {
   package: string;
@@ -41,11 +42,6 @@ export function poolKey(pkg: string, version: string, arch: string, sha256: stri
 
 export function recordKey(pkg: string, version: string, arch: string): string {
   return `${RECORDS_PREFIX}${pkg}/${version}/${arch}.json`;
-}
-
-async function sha256Hex(body: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
-  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function assertKeyParts(...parts: string[]): void {

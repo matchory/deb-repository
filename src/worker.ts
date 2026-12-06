@@ -4,7 +4,7 @@ import { rebuildAll, yank } from "./admin";
 import { authorize, parseAllowlist, type Grant } from "./allowlist";
 import type { Env } from "./env";
 import { HttpError, readJson, type Deps, type LogFields } from "./http";
-import { JWKS_URL, verifyGithubToken } from "./oidc";
+import { JWKS_URL, KeySetUnavailableError, verifyGithubToken } from "./oidc";
 import { publish } from "./publish";
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -31,7 +31,8 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   try {
     const token = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
     if (!token) throw new HttpError(401, "bearer token required");
-    const claims = await verifyGithubToken(token, deps.jwks, deps.now()).catch(() => {
+    const claims = await verifyGithubToken(token, deps.jwks, deps.now()).catch((e) => {
+      if (e instanceof KeySetUnavailableError) throw new HttpError(502, "token keys unavailable, retry");
       throw new HttpError(401, "invalid token");
     });
     log.repository = claims.repository;

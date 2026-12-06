@@ -392,6 +392,20 @@ describe("POST /v1/publish", () => {
     expect((await call("/v1/publish", body, { token: "not-a-jwt" })).status).toBe(401);
   });
 
+  it("returns 502 when GitHub's key set cannot be fetched", async () => {
+    const token = await mint(producerClaims());
+    const req = new Request("https://publish.example/v1/publish", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ tag: "v0.1.1", assets: [asset(ARM)] }),
+    });
+    const down = async () => {
+      throw new TypeError("network connection lost");
+    };
+    const res = await handle(req, testEnv(), { ...deps(stubFetch("v0.1.1", {}).fetch), jwks: down });
+    expect(res.status).toBe(502);
+  });
+
   it("returns 403 for a token of a repository not on the allowlist", async () => {
     const { res } = await publish(
       { tag: "v0.1.1", assets: [asset(ARM)] },
