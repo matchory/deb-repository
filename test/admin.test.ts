@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { poolKey, putPackage } from "../src/store";
+import { SUITES } from "../src/deb";
+import { putPackage } from "../src/store";
 import {
   ARM,
   ARM_SHA,
+  ARM_VERSION,
   adminClaims,
   bundles,
   call,
@@ -10,12 +12,11 @@ import {
   deb,
   mint,
   producerClaims,
-  sha256,
+  record,
   stubFetch,
   testEnv,
+  text,
 } from "./helpers";
-
-const ARM_VERSION = "0.1.1~ubuntu24.04";
 
 async function publishArm(): Promise<Response> {
   const stub = stubFetch("v0.1.1", { [ARM]: deb(ARM) });
@@ -24,10 +25,8 @@ async function publishArm(): Promise<Response> {
 }
 
 async function nobleArm64(): Promise<string> {
-  const bucket = testEnv().BUCKET;
-  const inRelease = await (await bucket.get("dists/noble/InRelease"))!.text();
-  const hex = / ([0-9a-f]{64}) \d+ main\/binary-arm64\/Packages$/m.exec(inRelease)![1];
-  return (await bucket.get(`dists/noble/main/binary-arm64/by-hash/SHA256/${hex}`))!.text();
+  const hex = / ([0-9a-f]{64}) \d+ main\/binary-arm64\/Packages$/m.exec(await text("dists/noble/InRelease"))![1];
+  return text(`dists/noble/main/binary-arm64/by-hash/SHA256/${hex}`);
 }
 
 const yank = async (yanked: boolean, over: object = {}) =>
@@ -57,24 +56,7 @@ describe("POST /v1/yank", () => {
 
   it("a yanked version refuses other bytes: 409", async () => {
     const other = new TextEncoder().encode("other bytes");
-    const sha = await sha256(other);
-    await putPackage(
-      testEnv(),
-      {
-        package: "pam-entra-sudo",
-        version: ARM_VERSION,
-        architecture: "arm64",
-        sha256: sha,
-        size: other.length,
-        filename: poolKey("pam-entra-sudo", ARM_VERSION, "arm64", sha),
-        suites: ["noble"],
-        control: [],
-        yanked: false,
-        publishedAt: "2026-12-01T00:00:00Z",
-        publishedBy: "seed",
-      },
-      other,
-    );
+    await putPackage(testEnv(), await record("pam-entra-sudo", ARM_VERSION, other, { architecture: "arm64" }), other);
     expect((await yank(true)).status).toBe(200);
     expect((await publishArm()).status).toBe(409);
   });
@@ -86,7 +68,16 @@ describe("POST /v1/yank", () => {
   it("400 for a bad body", async () => {
     const token = await mint(adminClaims());
     const good = { package: "pam-entra-sudo", version: ARM_VERSION, architecture: "arm64", yanked: true };
-    for (const body of [null, {}, { ...good, yanked: "yes" }, { ...good, version: "a/b" }, { ...good, package: "" }]) {
+    const bad = [
+      null,
+      {},
+      { ...good, yanked: "yes" },
+      { ...good, version: "a/b" },
+      { ...good, package: "" },
+      { ...good, package: "Upper" },
+      { ...good, architecture: "i386" },
+    ];
+    for (const body of bad) {
       expect((await call("/v1/yank", body, { token })).status, JSON.stringify(body)).toBe(400);
     }
   });
@@ -108,7 +99,7 @@ describe("POST /v1/rebuild", () => {
   it("rebuilds all three suites", async () => {
     const res = await call("/v1/rebuild", {}, { token: await mint(adminClaims()) });
     expect(res.status).toBe(200);
-    for (const suite of ["jammy", "noble", "resolute"]) {
+    for (const suite of SUITES) {
       expect(await testEnv().BUCKET.head(`dists/${suite}/InRelease`)).not.toBeNull();
     }
   });

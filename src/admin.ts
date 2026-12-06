@@ -1,12 +1,9 @@
 import type { Grant } from "./allowlist";
-import type { Suite } from "./deb";
+import { PACKAGE_NAME, SUITES, VERSION, isArch } from "./deb";
 import type { Env } from "./env";
 import { HttpError, isObject, type Deps, type LogFields } from "./http";
 import { rebuild } from "./indexes";
 import { NotFoundError, setYanked, type PackageRecord } from "./store";
-
-const ALL_SUITES: Suite[] = ["jammy", "noble", "resolute"];
-const KEY_PART = /^[^/]+$/;
 
 function requireAdmin(grant: Grant): void {
   if (grant.kind !== "admin") throw new HttpError(403, "admin only");
@@ -16,15 +13,14 @@ export async function yank(env: Env, deps: Deps, grant: Grant, raw: unknown, log
   requireAdmin(grant);
   log.action = "yank";
   if (!isObject(raw) || typeof raw.yanked !== "boolean") throw new HttpError(400, "body must be {package, version, architecture, yanked}");
-  const parts = [raw.package, raw.version, raw.architecture];
-  if (!parts.every((p): p is string => typeof p === "string" && KEY_PART.test(p))) {
-    throw new HttpError(400, "package, version and architecture must be non-empty strings without /");
-  }
-  const [pkg, version, arch] = parts;
-  Object.assign(log, { package: pkg, version, architecture: arch, yanked: raw.yanked });
+  const { package: pkg, version, architecture, yanked } = raw;
+  if (typeof pkg !== "string" || !PACKAGE_NAME.test(pkg)) throw new HttpError(400, "invalid package name");
+  if (typeof version !== "string" || !VERSION.test(version)) throw new HttpError(400, "invalid version");
+  if (!isArch(architecture)) throw new HttpError(400, "architecture must be amd64 or arm64");
+  Object.assign(log, { package: pkg, version, architecture, yanked });
   let record: PackageRecord;
   try {
-    record = await setYanked(env, pkg, version, arch, raw.yanked);
+    record = await setYanked(env, pkg, version, architecture, yanked);
   } catch (e) {
     if (e instanceof NotFoundError) throw new HttpError(404, e.message);
     throw e;
@@ -37,6 +33,6 @@ export async function rebuildAll(env: Env, deps: Deps, grant: Grant, raw: unknow
   requireAdmin(grant);
   log.action = "rebuild";
   if (!isObject(raw)) throw new HttpError(400, "body must be {}");
-  await rebuild(env, ALL_SUITES, deps.now);
+  await rebuild(env, SUITES, deps.now);
   return Response.json({ ok: true });
 }

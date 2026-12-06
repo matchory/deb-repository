@@ -1,3 +1,5 @@
+import { PACKAGE_NAME } from "./deb";
+import { isObject } from "./http";
 import type { GithubClaims } from "./oidc";
 
 export type PackageKind = "per-release" | "any-release";
@@ -12,9 +14,6 @@ export type Allowlist = {
   admins: (Entry & { environment: string })[];
 };
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
 function entry(v: unknown, where: string): Entry {
   if (!isObject(v)) throw new Error(`${where}: not an object`);
   for (const key of ["repository_id", "repository", "workflow"]) {
@@ -26,9 +25,6 @@ function entry(v: unknown, where: string): Entry {
     workflow: v.workflow as string,
   };
 }
-
-// Debian policy: at least two characters, as readControl enforces.
-const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]+$/;
 
 function unique(entries: Entry[], where: string): void {
   const seen = new Set<string>();

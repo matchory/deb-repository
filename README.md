@@ -85,11 +85,11 @@ Success is `200` with `{"results": [{"name", "status": "created" | "unchanged"}]
 
 | Status | Meaning | Retry |
 | --- | --- | --- |
-| 400 | Malformed body, invalid or duplicate asset name, too many assets, body over 4 MiB | no |
+| 400 | Malformed body, invalid or duplicate asset name, too many assets | no |
 | 401 | Missing, invalid or expired token | yes, with a fresh token |
 | 403 | Caller not in the allowlist, tag not matching the token, or a package not granted to the repository | no |
 | 409 | The version already exists with another digest | no; ship a new version |
-| 413 | A `.deb` or the set of assets is too large | no |
+| 413 | The request body is over 4 MiB, or a `.deb` or the set of assets is too large | no |
 | 422 | Asset missing from the release, provenance does not verify (see [Sigstore trust root](#sigstore-trust-root) if every attestation fails), malformed `.deb`, version does not match the tag, or the same package, version and architecture twice | no, after fixing the cause; a release that was not yet readable can be retried |
 | 502 | Download from GitHub failed or returned no `Content-Length`, or GitHub's token signing keys could not be fetched | yes |
 
@@ -129,10 +129,10 @@ A yank hides a version from the package index and rebuilds the affected suites. 
 
 Run the `admin` workflow (Actions, "Run workflow", on `main`) and approve the `admin` environment deployment:
 
-- `yank` / `unyank`: `package`, the full `version` (for example `1.2.3-1~ubuntu24.04`) and `architecture`.
+- `yank` / `unyank`: `package`, the full `version` (for example `1.2.3~ubuntu24.04`) and `architecture`.
 - `rebuild`: regenerates the indexes of all suites; the other inputs are ignored. Use it if an index was left behind by a failed publish.
 
-Admin endpoints answer 400 for a bad body, 403 for a token that is not an admin token, and 404 when no such record exists (yank). An unknown path is 404 and a non-POST request 405.
+Admin endpoints answer 400 for a bad body (including a package name, version or architecture the repository could not hold), 403 for a token that is not an admin token, and 404 when no such record exists (yank). An unknown path is 404 and a non-POST request 405.
 
 ## Keys
 
@@ -154,8 +154,8 @@ gh attestation trusted-root | head -n 1 | jq . > src/trusted_root.json
 
 ```
 npm ci
-npx vitest run
-npx tsc --noEmit
+npm run typecheck
+npm test
 ```
 
 The tests need `gpg` and `gpgv` on `PATH`.

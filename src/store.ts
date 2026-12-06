@@ -1,11 +1,12 @@
-import type { Suite } from "./deb";
+import { sha256Hex } from "./bytes";
+import { SUITES, isArch, type Arch, type Suite } from "./deb";
 import type { Env } from "./env";
-import { sha256Hex } from "./http";
+import { withoutEpoch } from "./version";
 
 export type PackageRecord = {
   package: string;
   version: string;
-  architecture: string;
+  architecture: Arch;
   sha256: string;
   size: number;
   filename: string;
@@ -31,16 +32,16 @@ export class NotFoundError extends Error {
 }
 
 const RECORDS_PREFIX = "state/records/";
-const YANK_ATTEMPTS = 5;
+const MAX_ATTEMPTS = 5;
 
-export function poolKey(pkg: string, version: string, arch: string, sha256: string): string {
+// Content-addressed, so a publish that loses the record race never overwrites the bytes the index points at.
+export function poolKey(pkg: string, version: string, arch: Arch, sha256: string): string {
   const prefix = pkg.startsWith("lib") && pkg.length > 3 ? pkg.slice(0, 4) : pkg.slice(0, 1);
   // Debian drops the epoch from file names; the record key keeps the full version (":" is legal in R2 keys).
-  const fileVersion = version.slice(version.indexOf(":") + 1);
-  return `pool/main/${prefix}/${pkg}/${sha256}/${pkg}_${fileVersion}_${arch}.deb`;
+  return `pool/main/${prefix}/${pkg}/${sha256}/${pkg}_${withoutEpoch(version)}_${arch}.deb`;
 }
 
-export function recordKey(pkg: string, version: string, arch: string): string {
+export function recordKey(pkg: string, version: string, arch: Arch): string {
   return `${RECORDS_PREFIX}${pkg}/${version}/${arch}.json`;
 }
 
@@ -58,12 +59,12 @@ function parseRecord(key: string, raw: unknown): PackageRecord {
     typeof r === "object" &&
     str(r.package) &&
     str(r.version) &&
-    str(r.architecture) &&
+    isArch(r.architecture) &&
     str(r.sha256) &&
     typeof r.size === "number" &&
     str(r.filename) &&
     Array.isArray(r.suites) &&
-    r.suites.every(str) &&
+    r.suites.every((s) => SUITES.includes(s as Suite)) &&
     Array.isArray(r.control) &&
     r.control.every((c) => Array.isArray(c) && c.length === 2 && str(c[0]) && str(c[1])) &&
     typeof r.yanked === "boolean" &&
@@ -75,6 +76,19 @@ function parseRecord(key: string, raw: unknown): PackageRecord {
     throw new Error(`record ${key} does not match its contents`);
   }
   return rec;
+}
+
+// One record, validated; null when there is none.
+export async function getRecord(
+  env: Env,
+  pkg: string,
+  version: string,
+  arch: Arch,
+): Promise<{ record: PackageRecord; etag: string } | null> {
+  assertKeyParts(pkg, version, arch);
+  const key = recordKey(pkg, version, arch);
+  const obj = await env.BUCKET.get(key);
+  return obj && { record: parseRecord(key, await obj.json()), etag: obj.etag };
 }
 
 export async function putPackage(
@@ -89,18 +103,16 @@ export async function putPackage(
     throw new Error("record filename is not the content-addressed pool key");
   }
 
-  const key = recordKey(rec.package, rec.version, rec.architecture);
   const verdict = async (): Promise<"unchanged" | "absent"> => {
-    const existing = await env.BUCKET.get(key);
+    const existing = await getRecord(env, rec.package, rec.version, rec.architecture);
     if (!existing) return "absent";
-    const current = (await existing.json()) as PackageRecord;
-    if (current.sha256 === rec.sha256) return "unchanged";
+    if (existing.record.sha256 === rec.sha256) return "unchanged";
     throw new ConflictError(`${rec.package} ${rec.version} ${rec.architecture} already exists with another digest`);
   };
 
   if ((await verdict()) === "unchanged") return "unchanged";
   await env.BUCKET.put(rec.filename, body);
-  const written = await env.BUCKET.put(key, JSON.stringify(rec), {
+  const written = await env.BUCKET.put(recordKey(rec.package, rec.version, rec.architecture), JSON.stringify(rec), {
     onlyIf: { etagDoesNotMatch: "*" },
   });
   if (written) return "created";
@@ -112,17 +124,16 @@ export async function setYanked(
   env: Env,
   pkg: string,
   version: string,
-  arch: string,
+  arch: Arch,
   yanked: boolean,
 ): Promise<PackageRecord> {
-  assertKeyParts(pkg, version, arch);
   const key = recordKey(pkg, version, arch);
-  for (let attempt = 0; attempt < YANK_ATTEMPTS; attempt++) {
-    const obj = await env.BUCKET.get(key);
-    if (!obj) throw new NotFoundError(`no record for ${pkg} ${version} ${arch}`);
-    const rec = { ...((await obj.json()) as PackageRecord), yanked };
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const current = await getRecord(env, pkg, version, arch);
+    if (!current) throw new NotFoundError(`no record for ${pkg} ${version} ${arch}`);
+    const rec = { ...current.record, yanked };
     const written = await env.BUCKET.put(key, JSON.stringify(rec), {
-      onlyIf: { etagMatches: obj.etag },
+      onlyIf: { etagMatches: current.etag },
     });
     if (written) return rec;
   }

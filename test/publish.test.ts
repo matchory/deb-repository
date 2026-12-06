@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { publish as publishHandler, upstreamVersion } from "../src/publish";
+import type { Env } from "../src/env";
+import { publish as publishHandler } from "../src/publish";
 import { poolKey, putPackage, recordKey } from "../src/store";
-import { handle } from "../src/worker";
 import {
   AMD,
   AMD_SHA,
+  AMD_VERSION,
   ARM,
   ARM_SHA,
+  ARM_VERSION,
   REBOOT,
   REPO,
   bucketKeys,
@@ -17,9 +19,11 @@ import {
   deps,
   mint,
   producerClaims,
-  sha256,
+  record,
   stubFetch,
   testEnv,
+  text,
+  wrapBucket,
 } from "./helpers";
 
 const url = (tag: string, name: string) => `https://github.com/${REPO}/releases/download/${tag}/${name}`;
@@ -35,24 +39,12 @@ async function publish(body: unknown, opts: { tag?: string; files?: Record<strin
 }
 
 async function packagesFor(suite: string, arch: string): Promise<string> {
-  const bucket = testEnv().BUCKET;
-  const inRelease = await (await bucket.get(`dists/${suite}/InRelease`))!.text();
-  const m = new RegExp(`^ ([0-9a-f]{64}) \\d+ main/binary-${arch}/Packages$`, "m").exec(inRelease);
+  const m = new RegExp(`^ ([0-9a-f]{64}) \\d+ main/binary-${arch}/Packages$`, "m").exec(await text(`dists/${suite}/InRelease`));
   expect(m).not.toBeNull();
-  return (await bucket.get(`dists/${suite}/main/binary-${arch}/by-hash/SHA256/${m![1]}`))!.text();
+  return text(`dists/${suite}/main/binary-${arch}/by-hash/SHA256/${m![1]}`);
 }
 
 beforeEach(clearBucket);
-
-describe("upstreamVersion", () => {
-  it("drops epoch, Debian revision and everything from the first ~", () => {
-    expect(upstreamVersion("0.1.1~ubuntu24.04")).toBe("0.1.1");
-    expect(upstreamVersion("2:0.1.1-3~ubuntu24.04")).toBe("0.1.1");
-    expect(upstreamVersion("0.1.1-1")).toBe("0.1.1");
-    expect(upstreamVersion("1.2-rc-4")).toBe("1.2-rc");
-    expect(upstreamVersion("0.1.10")).toBe("0.1.10");
-  });
-});
 
 describe("POST /v1/publish", () => {
   it("publishes the fixtures as created, then unchanged on repeat", async () => {
@@ -93,12 +85,11 @@ describe("POST /v1/publish", () => {
     expect(noble).toContain("Package: pam-entra-sudo\n");
     expect(noble).toContain("Architecture: arm64\n");
     expect(noble).toContain(`SHA256: ${ARM_SHA}\n`);
-    expect(noble).toContain(`Filename: ${poolKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64", ARM_SHA)}\n`);
+    expect(noble).toContain(`Filename: ${poolKey("pam-entra-sudo", ARM_VERSION, "arm64", ARM_SHA)}\n`);
     expect(await packagesFor("noble", "amd64")).not.toContain(AMD_SHA);
     expect(await packagesFor("resolute", "amd64")).toContain(`SHA256: ${AMD_SHA}\n`);
 
-    const record = await (await testEnv().BUCKET.get(recordKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64")))!.json();
-    expect(record).toMatchObject({
+    expect(JSON.parse(await text(recordKey("pam-entra-sudo", ARM_VERSION, "arm64")))).toMatchObject({
       publishedBy: `${REPO}@v0.1.1`,
       publishedAt: "2026-12-05T12:00:00.000Z",
       suites: ["noble"],
@@ -140,8 +131,8 @@ describe("POST /v1/publish", () => {
     expect(res.status).toBe(422);
     expect(json.error).toMatch(new RegExp(`^${bad}: .*digest`));
     const bucket = testEnv().BUCKET;
-    expect(await bucket.head(recordKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64"))).toBeNull();
-    expect(await bucket.head(poolKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64", ARM_SHA))).toBeNull();
+    expect(await bucket.head(recordKey("pam-entra-sudo", ARM_VERSION, "arm64"))).toBeNull();
+    expect(await bucket.head(poolKey("pam-entra-sudo", ARM_VERSION, "arm64", ARM_SHA))).toBeNull();
     expect(await bucket.head("dists/noble/InRelease")).toBeNull();
     expect(await bucketKeys()).toEqual([]);
   });
@@ -253,28 +244,13 @@ describe("POST /v1/publish", () => {
     };
     const p = publishHandler(testEnv(), deps(stub.fetch), grant, { tag: "v0.1.1", assets: [asset(ARM)] }, {});
     await expect(p).rejects.toMatchObject({ status: 422 });
-    await expect(publishHandler(testEnv(), deps(stub.fetch), { ...grant, workflow: ".github/workflows/release.yml" }, { tag: "v0.1.1", assets: [asset(ARM)] }, {})).resolves.toHaveProperty("status", 200);
+    const released = publishHandler(testEnv(), deps(stub.fetch), { ...grant, workflow: ".github/workflows/release.yml" }, { tag: "v0.1.1", assets: [asset(ARM)] }, {});
+    await expect(released).resolves.toHaveProperty("status", 200);
   });
+
   it("refuses a different digest under a recorded version, before writing anything: 409", async () => {
     const other = new TextEncoder().encode("other bytes");
-    const sha = await sha256(other);
-    await putPackage(
-      testEnv(),
-      {
-        package: "pam-entra-sudo",
-        version: "0.1.1~ubuntu24.04",
-        architecture: "arm64",
-        sha256: sha,
-        size: other.length,
-        filename: poolKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64", sha),
-        suites: ["noble"],
-        control: [],
-        yanked: false,
-        publishedAt: "2026-12-01T00:00:00Z",
-        publishedBy: "seed",
-      },
-      other,
-    );
+    await putPackage(testEnv(), await record("pam-entra-sudo", ARM_VERSION, other, { architecture: "arm64" }), other);
     const before = await bucketKeys();
     const { res } = await publish({ tag: "v0.1.1", assets: [asset(AMD), asset(ARM)] });
     expect(res.status).toBe(409);
@@ -285,55 +261,28 @@ describe("POST /v1/publish", () => {
   // version: the conflict appears after the pre-check passed.
   async function racingBucket(): Promise<{ bucket: R2Bucket; racerSha: string }> {
     const other = new TextEncoder().encode("racing bytes");
-    const racerSha = await sha256(other);
+    const racer = await record("pam-entra-sudo", ARM_VERSION, other, { architecture: "arm64", publishedBy: "racer" });
     const real = testEnv().BUCKET;
-    const bucket = new Proxy(real, {
-      get(target, prop) {
-        if (prop !== "put") return Reflect.get(target, prop).bind(target);
-        return async (key: string, value: unknown, options?: R2PutOptions) => {
-          const result = await target.put(key, value as string, options);
-          if (key === recordKey("pam-entra-sudo", "0.1.1~ubuntu26.04", "amd64")) {
-            await putPackage(
-              { BUCKET: target, SIGNING_KEY: "" },
-              {
-                package: "pam-entra-sudo",
-                version: "0.1.1~ubuntu24.04",
-                architecture: "arm64",
-                sha256: racerSha,
-                size: other.length,
-                filename: poolKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64", racerSha),
-                suites: ["noble"],
-                control: [],
-                yanked: false,
-                publishedAt: "2026-12-01T00:00:00Z",
-                publishedBy: "racer",
-              },
-              other,
-            );
-          }
-          return result;
-        };
-      },
-    });
-    return { bucket, racerSha };
+    const put = async (key: string, value: string | Uint8Array, options?: R2PutOptions) => {
+      const result = await real.put(key, value, options);
+      if (key === recordKey("pam-entra-sudo", AMD_VERSION, "amd64")) await putPackage(testEnv(), racer, other);
+      return result;
+    };
+    return { bucket: wrapBucket({ put }), racerSha: racer.sha256 };
   }
 
-  const racePublish = async (env: { BUCKET: R2Bucket; SIGNING_KEY: string }) => {
-    const stub = stubFetch("v0.1.1", fixtures);
-    const req = new Request("https://publish.example/v1/publish", {
-      method: "POST",
-      headers: { authorization: `Bearer ${await mint(producerClaims())}` },
-      body: JSON.stringify({ tag: "v0.1.1", assets: [asset(AMD), asset(ARM)] }),
+  const racePublish = async (env: Env) =>
+    call("/v1/publish", { tag: "v0.1.1", assets: [asset(AMD), asset(ARM)] }, {
+      token: await mint(producerClaims()),
+      fetch: stubFetch("v0.1.1", fixtures).fetch,
+      env,
     });
-    return handle(req, env, deps(stub.fetch));
-  };
 
   it("a conflict racing in after the pre-check: 409, and what was written still reaches the index", async () => {
     const { bucket, racerSha } = await racingBucket();
     const res = await racePublish({ ...testEnv(), BUCKET: bucket });
     expect(res.status).toBe(409);
-    const armKey = recordKey("pam-entra-sudo", "0.1.1~ubuntu24.04", "arm64");
-    expect((await (await testEnv().BUCKET.get(armKey))!.json<{ sha256: string }>()).sha256).toBe(racerSha);
+    expect(JSON.parse(await text(recordKey("pam-entra-sudo", ARM_VERSION, "arm64"))).sha256).toBe(racerSha);
     expect(await packagesFor("resolute", "amd64")).toContain(`SHA256: ${AMD_SHA}\n`);
   });
 
@@ -375,10 +324,10 @@ describe("POST /v1/publish", () => {
     }
   });
 
-  it("rejects a body over 4 MiB with 400", async () => {
+  it("rejects a body over 4 MiB with 413", async () => {
     const token = await mint(producerClaims());
     const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)], pad: "x".repeat(4 * 1024 * 1024) }, { token });
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(413);
   });
 
   it("refuses a body tag other than the token's: 403", async () => {
@@ -393,17 +342,12 @@ describe("POST /v1/publish", () => {
   });
 
   it("returns 502 when GitHub's key set cannot be fetched", async () => {
-    const token = await mint(producerClaims());
-    const req = new Request("https://publish.example/v1/publish", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ tag: "v0.1.1", assets: [asset(ARM)] }),
-    });
     const down = async () => {
       throw new TypeError("network connection lost");
     };
-    const res = await handle(req, testEnv(), { ...deps(stubFetch("v0.1.1", {}).fetch), jwks: down });
+    const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, { token: await mint(producerClaims()), jwks: down });
     expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "token keys unavailable, retry" });
   });
 
   it("returns 403 for a token of a repository not on the allowlist", async () => {
@@ -448,13 +392,11 @@ describe("routing", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      const stub = stubFetch("v0.1.1", fixtures);
-      const req = new Request("https://publish.example/v1/publish", {
-        method: "POST",
-        headers: { authorization: `Bearer ${await mint(producerClaims())}` },
-        body: JSON.stringify({ tag: "v0.1.1", assets: [asset(ARM)] }),
+      const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, {
+        token: await mint(producerClaims()),
+        fetch: stubFetch("v0.1.1", fixtures).fetch,
+        env: { ...testEnv(), SIGNING_KEY: "not a key" },
       });
-      const res = await handle(req, { ...testEnv(), SIGNING_KEY: "not a key" }, deps(stub.fetch));
       expect(res.status).toBe(500);
       expect(await res.json()).toEqual({ error: "internal error" });
     } finally {

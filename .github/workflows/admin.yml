@@ -15,7 +15,7 @@ on:
         type: string
         required: false
       version:
-        description: Full version, e.g. 0.1.1-1~ubuntu24.04 (yank, unyank)
+        description: Full version, e.g. 0.1.1~ubuntu24.04 (yank, unyank)
         type: string
         required: false
       architecture:

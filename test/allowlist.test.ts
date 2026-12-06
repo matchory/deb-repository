@@ -2,22 +2,10 @@ import { describe, expect, it } from "vitest";
 import list from "../allowlist.json";
 import { authorize, parseAllowlist } from "../src/allowlist";
 import type { GithubClaims } from "../src/oidc";
+import { adminClaims, producerClaims } from "./helpers";
 
-const producer: GithubClaims = {
-  repository: "matchory/pam-entra-sudo",
-  repository_id: "1454270496",
-  job_workflow_ref: "matchory/pam-entra-sudo/.github/workflows/release.yml@refs/tags/v0.1.2",
-  ref: "refs/tags/v0.1.2",
-  event_name: "push",
-};
-const admin: GithubClaims = {
-  repository: "matchory/deb-repository",
-  repository_id: "1484987804",
-  job_workflow_ref: "matchory/deb-repository/.github/workflows/admin.yml@refs/heads/main",
-  ref: "refs/heads/main",
-  event_name: "workflow_dispatch",
-  environment: "admin",
-};
+const producer: GithubClaims = producerClaims("v0.1.2");
+const admin: GithubClaims = adminClaims();
 const allowlist = parseAllowlist(list);
 
 describe("authorize producers", () => {

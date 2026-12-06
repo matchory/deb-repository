@@ -31,8 +31,8 @@ jobs:
       - run: npm ci
 
       # A red run must not deploy. No credential exists yet at this point.
-      - run: npx tsc --noEmit
-      - run: npx vitest run
+      - run: npm run typecheck
+      - run: npm test
 
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:

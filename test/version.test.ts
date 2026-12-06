@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareVersions } from "../src/version";
+import { compareVersions, upstreamVersion, withoutEpoch } from "../src/version";
 
 describe("compareVersions", () => {
   it.each([
@@ -32,5 +32,22 @@ describe("compareVersions", () => {
     expect(compareVersions("1.0-1", "1.0-1")).toBe(0);
     expect(compareVersions("1.01", "1.1")).toBe(0);
     expect(compareVersions("0:1.0", "1.0")).toBe(0);
+  });
+});
+
+describe("upstreamVersion", () => {
+  it("drops epoch, Debian revision and everything from the first ~", () => {
+    expect(upstreamVersion("0.1.1~ubuntu24.04")).toBe("0.1.1");
+    expect(upstreamVersion("2:0.1.1-3~ubuntu24.04")).toBe("0.1.1");
+    expect(upstreamVersion("0.1.1-1")).toBe("0.1.1");
+    expect(upstreamVersion("1.2-rc-4")).toBe("1.2-rc");
+    expect(upstreamVersion("0.1.10")).toBe("0.1.10");
+  });
+});
+
+describe("withoutEpoch", () => {
+  it("drops the epoch only", () => {
+    expect(withoutEpoch("1:2.0-1")).toBe("2.0-1");
+    expect(withoutEpoch("2.0")).toBe("2.0");
   });
 });

@@ -1,8 +1,19 @@
 import { Decompress } from "fzstd";
 import type { PackageKind } from "./allowlist";
+import { concat } from "./bytes";
 
-export type Arch = "amd64" | "arm64";
-export type Suite = "jammy" | "noble" | "resolute";
+// The Ubuntu releases the repository serves, by version: a per-release package names one in its Version.
+const SUITE_FOR_RELEASE = { "22.04": "jammy", "24.04": "noble", "26.04": "resolute" } as const;
+export type Suite = (typeof SUITE_FOR_RELEASE)[keyof typeof SUITE_FOR_RELEASE];
+export const SUITES: readonly Suite[] = Object.values(SUITE_FOR_RELEASE);
+
+export const ARCHS = ["amd64", "arm64"] as const;
+export type Arch = (typeof ARCHS)[number];
+export const isArch = (v: unknown): v is Arch => (ARCHS as readonly unknown[]).includes(v);
+
+// Debian policy: lower case, at least two characters. Neither can contain "/", so both are safe in object keys.
+export const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]+$/;
+export const VERSION = /^[0-9][A-Za-z0-9.+~:-]*$/;
 
 export type Control = {
   fields: [string, string][];
@@ -67,7 +78,7 @@ async function gunzipBounded(data: Uint8Array): Promise<Uint8Array> {
     if (e instanceof DebFormatError) throw e;
     throw new DebFormatError("corrupt gzip control archive");
   }
-  return join(chunks, total);
+  return concat(chunks);
 }
 
 function unzstdBounded(data: Uint8Array): Uint8Array {
@@ -84,17 +95,7 @@ function unzstdBounded(data: Uint8Array): Uint8Array {
     if (e instanceof DebFormatError) throw e;
     throw new DebFormatError("corrupt zstd control archive");
   }
-  return join(chunks, total);
-}
-
-function join(chunks: Uint8Array[], total: number): Uint8Array {
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.length;
-  }
-  return out;
+  return concat(chunks);
 }
 
 async function controlTar(name: string, data: Uint8Array): Promise<Uint8Array> {
@@ -173,25 +174,22 @@ export async function readControl(deb: Uint8Array): Promise<Control> {
   const version = get("Version");
   const architecture = get("Architecture");
   if (!pkg || !version || !architecture) throw new DebFormatError("control lacks Package, Version or Architecture");
-  if (!/^[a-z0-9][a-z0-9+.-]+$/.test(pkg)) throw new DebFormatError(`invalid package name ${pkg.slice(0, 40)}`);
-  if (!/^[0-9][A-Za-z0-9.+~:-]*$/.test(version)) throw new DebFormatError(`invalid version ${version.slice(0, 40)}`);
-  if (architecture !== "amd64" && architecture !== "arm64") {
-    throw new DebFormatError(`unsupported architecture ${architecture}`);
-  }
+  if (!PACKAGE_NAME.test(pkg)) throw new DebFormatError(`invalid package name ${pkg.slice(0, 40)}`);
+  if (!VERSION.test(version)) throw new DebFormatError(`invalid version ${version.slice(0, 40)}`);
+  if (!isArch(architecture)) throw new DebFormatError(`unsupported architecture ${architecture.slice(0, 40)}`);
   return { fields, package: pkg, version, architecture };
 }
 
-const ALL_SUITES: Suite[] = ["jammy", "noble", "resolute"];
-const RELEASE_SUITE: Record<string, Suite> = { "22.04": "jammy", "24.04": "noble", "26.04": "resolute" };
-
 export function suitesFor(control: Control, kind: PackageKind): Suite[] {
-  if (kind === "any-release") return [...ALL_SUITES];
+  if (kind === "any-release") return [...SUITES];
   if ((control.version.match(/~ubuntu\d+\.\d+/g) ?? []).length > 1) {
     throw new DebFormatError(`version ${control.version} has several ~ubuntuNN.NN suffixes`);
   }
   const release = /~ubuntu(\d+\.\d+)$/.exec(control.version)?.[1];
   if (!release) throw new DebFormatError(`version ${control.version} has no ~ubuntuNN.NN suffix`);
-  const suite = RELEASE_SUITE[release];
+  const suite = Object.hasOwn(SUITE_FOR_RELEASE, release)
+    ? SUITE_FOR_RELEASE[release as keyof typeof SUITE_FOR_RELEASE]
+    : undefined;
   if (!suite) throw new DebFormatError(`no suite for Ubuntu ${release}`);
   return [suite];
 }

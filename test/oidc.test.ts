@@ -1,15 +1,9 @@
 import { SignJWT, createLocalJWKSet, errors, exportJWK, generateKeyPair } from "jose";
 import { beforeAll, describe, expect, it } from "vitest";
-import { KeySetUnavailableError, verifyGithubToken } from "../src/oidc";
+import { AUDIENCE, ISSUER, KeySetUnavailableError, verifyGithubToken } from "../src/oidc";
+import { producerClaims } from "./helpers";
 
-const ISSUER = "https://token.actions.githubusercontent.com";
-const claims = {
-  repository: "matchory/pam-entra-sudo",
-  repository_id: "1454270496",
-  job_workflow_ref: "matchory/pam-entra-sudo/.github/workflows/release.yml@refs/tags/v0.1.2",
-  ref: "refs/tags/v0.1.2",
-  event_name: "push",
-};
+const claims = producerClaims("v0.1.2");
 
 let privateKey: CryptoKey;
 let jwks: ReturnType<typeof createLocalJWKSet>;
@@ -24,7 +18,7 @@ const sign = (opts: { iss?: string; aud?: string; exp?: string | number; key?: C
   new SignJWT(claims)
     .setProtectedHeader({ alg: "RS256" })
     .setIssuer(opts.iss ?? ISSUER)
-    .setAudience(opts.aud ?? "deb.matchory.net")
+    .setAudience(opts.aud ?? AUDIENCE)
     .setIssuedAt()
     .setExpirationTime(opts.exp ?? "5m")
     .sign(opts.key ?? privateKey);
@@ -33,7 +27,7 @@ const signRaw = (payload: Record<string, unknown>) =>
   new SignJWT(payload)
     .setProtectedHeader({ alg: "RS256" })
     .setIssuer(ISSUER)
-    .setAudience("deb.matchory.net")
+    .setAudience(AUDIENCE)
     .setIssuedAt()
     .setExpirationTime("5m")
     .sign(privateKey);
@@ -80,7 +74,7 @@ describe("verifyGithubToken", () => {
     const token = await new SignJWT(claims)
       .setProtectedHeader({ alg: "RS256" })
       .setIssuer(ISSUER)
-      .setAudience("deb.matchory.net")
+      .setAudience(AUDIENCE)
       .setExpirationTime("5m")
       .sign(privateKey);
     await expect(verifyGithubToken(token, jwks)).rejects.toThrow("iat");
@@ -90,7 +84,7 @@ describe("verifyGithubToken", () => {
     const token = await new SignJWT(claims)
       .setProtectedHeader({ alg: "RS256" })
       .setIssuer(ISSUER)
-      .setAudience("deb.matchory.net")
+      .setAudience(AUDIENCE)
       .setIssuedAt()
       .sign(privateKey);
     await expect(verifyGithubToken(token, jwks)).rejects.toThrow("exp");
@@ -115,7 +109,7 @@ describe("verifyGithubToken", () => {
     const token = await new SignJWT(claims)
       .setProtectedHeader({ alg: "HS256" })
       .setIssuer(ISSUER)
-      .setAudience("deb.matchory.net")
+      .setAudience(AUDIENCE)
       .setIssuedAt()
       .setExpirationTime("5m")
       .sign(secret);
@@ -128,7 +122,7 @@ describe("verifyGithubToken", () => {
   it("rejects an alg:none token", async () => {
     const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
     const now = Math.floor(Date.now() / 1000);
-    const token = `${b64({ alg: "none" })}.${b64({ ...claims, iss: ISSUER, aud: "deb.matchory.net", iat: now, exp: now + 300 })}.`;
+    const token = `${b64({ alg: "none" })}.${b64({ ...claims, iss: ISSUER, aud: AUDIENCE, iat: now, exp: now + 300 })}.`;
     await expect(verifyGithubToken(token, async () => privateKey)).rejects.toMatchObject({
       code: "ERR_JOSE_ALG_NOT_ALLOWED",
     });

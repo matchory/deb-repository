@@ -1,47 +1,43 @@
-import { describe, expect, it, inject } from "vitest";
 import * as openpgp from "openpgp";
+import { describe, expect, inject, it } from "vitest";
 import { signRelease } from "../src/sign";
 
 const release = "Origin: Matchory\nSuite: noble\n";
 
-async function verifies(message: openpgp.Message<string> | openpgp.CleartextMessage, signature?: string) {
-  const publicKey = await openpgp.readKey({ armoredKey: inject("testKeyPublic") });
+async function verifies(message: openpgp.Message<string> | openpgp.CleartextMessage, signature?: openpgp.Signature) {
   const res = await openpgp.verify({
     message: message as never,
-    signature: signature ? await openpgp.readSignature({ armoredSignature: signature }) : undefined,
-    verificationKeys: publicKey,
+    signature,
+    verificationKeys: await openpgp.readKey({ armoredKey: inject("testKeyPublic") }),
   });
-  try {
-    await res.signatures[0].verified;
-    return true;
-  } catch {
-    return false;
-  }
+  return res.signatures[0].verified.then(
+    () => true,
+    () => false,
+  );
 }
 
-describe("signRelease", () => {
-  it("makes a clearsigned InRelease and a detached Release.gpg that verify with the public key only", async () => {
-    const { inRelease, releaseGpg } = await signRelease(release, inject("testKeySecretSubkey"));
-    expect(inRelease).toContain("-----BEGIN PGP SIGNED MESSAGE-----");
-    expect(inRelease).toContain("Hash: SHA512");
-    expect(releaseGpg).toContain("-----BEGIN PGP SIGNATURE-----");
+// openpgp.js sets `signature` at runtime but its typings omit it.
+const signatureOf = (clear: openpgp.CleartextMessage) => (clear as unknown as { signature: openpgp.Signature }).signature;
 
+describe("signRelease", () => {
+  it("clearsigns with SHA-512, verifiable with the public key only", async () => {
+    const inRelease = await signRelease(release, inject("testKeySecretSubkey"));
+    expect(inRelease).toContain("-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n");
     const clear = await openpgp.readCleartextMessage({ cleartextMessage: inRelease });
     expect(clear.getText()).toBe(release);
     expect(await verifies(clear)).toBe(true);
-    expect(await verifies(await openpgp.createMessage({ text: release }), releaseGpg)).toBe(true);
   });
 
-  it("the clearsign signature also verifies Release as a detached text signature", async () => {
-    const { inRelease } = await signRelease(release, inject("testKeySecretSubkey"));
-    const clear = await openpgp.readCleartextMessage({ cleartextMessage: inRelease });
-    expect(await verifies(await openpgp.createMessage({ text: clear.getText() }), (clear as unknown as { signature: openpgp.Signature }).signature.armor())).toBe(true);
+  it("its signature also verifies Release as a detached signature (Release.gpg)", async () => {
+    const clear = await openpgp.readCleartextMessage({ cleartextMessage: await signRelease(release, inject("testKeySecretSubkey")) });
+    expect(await verifies(await openpgp.createMessage({ text: clear.getText() }), signatureOf(clear))).toBe(true);
   });
 
   it("fails verification for a tampered Release", async () => {
-    const { inRelease, releaseGpg } = await signRelease(release, inject("testKeySecretSubkey"));
-    expect(await verifies(await openpgp.createMessage({ text: release + "Valid-Until: x\n" }), releaseGpg)).toBe(false);
-    const tampered = inRelease.replace("noble", "jammy");
-    expect(await verifies(await openpgp.readCleartextMessage({ cleartextMessage: tampered }))).toBe(false);
+    const inRelease = await signRelease(release, inject("testKeySecretSubkey"));
+    const clear = await openpgp.readCleartextMessage({ cleartextMessage: inRelease });
+    expect(await verifies(await openpgp.createMessage({ text: release + "Valid-Until: x\n" }), signatureOf(clear))).toBe(false);
+    const tampered = await openpgp.readCleartextMessage({ cleartextMessage: inRelease.replace("noble", "jammy") });
+    expect(await verifies(tampered)).toBe(false);
   });
 });

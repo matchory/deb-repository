@@ -1,78 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { DebFormatError, readControl, suitesFor, type Control } from "../src/deb";
+import { AMD, AMD_VERSION, ARM, ARM_VERSION, REBOOT, ar, deb, debWith, tar } from "./helpers";
 
-const binaries = import.meta.glob("./fixtures/*.deb", {
-  import: "default",
-  eager: true,
-}) as Record<string, Uint8Array>;
-
-const deb = (name: string) => binaries[`./fixtures/${name}`];
-const enc = new TextEncoder();
-
-function ar(members: [string, Uint8Array][]): Uint8Array {
-  const parts: Uint8Array[] = [enc.encode("!<arch>\n")];
-  for (const [name, data] of members) {
-    const header = `${name.padEnd(16)}0           0     0     100644  ${String(data.length).padEnd(10)}\`\n`;
-    parts.push(enc.encode(header), data);
-    if (data.length % 2) parts.push(enc.encode("\n"));
-  }
-  return concat(parts);
-}
-
-function concat(parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
-  }
-  return out;
-}
-
-function tar(entries: [string, Uint8Array][], claimedSize?: number, typeflag = "0"): Uint8Array {
-  const parts: Uint8Array[] = [];
-  for (const [name, data] of entries) {
-    const header = new Uint8Array(512);
-    header.set(enc.encode(name));
-    header.set(enc.encode(`${(claimedSize ?? data.length).toString(8).padStart(11, "0")}\0`), 124);
-    header[156] = typeflag.charCodeAt(0);
-    parts.push(header, data, new Uint8Array((512 - (data.length % 512)) % 512));
-  }
-  parts.push(new Uint8Array(1024));
-  return concat(parts);
-}
-
-async function gzip(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
-const text = (s: string) => enc.encode(s);
-const debWith = async (controlTar: Uint8Array) =>
-  ar([
-    ["debian-binary", text("2.0\n")],
-    ["control.tar.gz", await gzip(controlTar)],
-    ["data.tar.gz", text("x")],
-  ]);
+const text = (s: string) => new TextEncoder().encode(s);
 
 const CONTROL = "Package: demo\nVersion: 1.0~ubuntu24.04\nArchitecture: amd64\nDescription: short\n long line\n .\n more\n";
 
 describe("readControl", () => {
   it("reads a zstd control archive (24.04 arm64)", async () => {
-    const c = await readControl(deb("pam-entra-sudo_0.1.1.ubuntu24.04_arm64.deb"));
+    const c = await readControl(deb(ARM));
     expect(c.package).toBe("pam-entra-sudo");
-    expect(c.version).toBe("0.1.1~ubuntu24.04");
+    expect(c.version).toBe(ARM_VERSION);
     expect(c.architecture).toBe("arm64");
   });
 
   it("reads the 26.04 amd64 package", async () => {
-    const c = await readControl(deb("pam-entra-sudo_0.1.1.ubuntu26.04_amd64.deb"));
-    expect(c.version).toBe("0.1.1~ubuntu26.04");
+    const c = await readControl(deb(AMD));
+    expect(c.version).toBe(AMD_VERSION);
     expect(c.architecture).toBe("amd64");
   });
 
   it("reads a gzip control archive", async () => {
-    const c = await readControl(deb("reboot-orchestrator-dpkg_0.1.1_amd64.deb"));
+    const c = await readControl(deb(REBOOT));
     expect(c.package).toBe("reboot-orchestrator-dpkg");
     expect(c.architecture).toBe("amd64");
   });
@@ -166,7 +115,7 @@ describe("readControl", () => {
   });
 
   it("refuses a truncated archive", async () => {
-    const full = deb("pam-entra-sudo_0.1.1.ubuntu24.04_arm64.deb");
+    const full = deb(ARM);
     await expect(readControl(full.subarray(0, 100))).rejects.toThrow(DebFormatError);
     await expect(readControl(full.subarray(0, 200))).rejects.toThrow(DebFormatError);
   });
@@ -182,7 +131,7 @@ describe("readControl", () => {
 });
 
 describe("suitesFor", () => {
-  const control = (version: string): Control => ({ fields: [], package: "p", version, architecture: "amd64" });
+  const control = (version: string): Control => ({ fields: [], package: "demo", version, architecture: "amd64" });
 
   it("maps per-release versions to their suite", () => {
     expect(suitesFor(control("0.1.1~ubuntu22.04"), "per-release")).toEqual(["jammy"]);
@@ -191,7 +140,7 @@ describe("suitesFor", () => {
   });
 
   it("maps the 26.04 fixture to resolute", async () => {
-    const c = await readControl(deb("pam-entra-sudo_0.1.1.ubuntu26.04_amd64.deb"));
+    const c = await readControl(deb(AMD));
     expect(suitesFor(c, "per-release")).toEqual(["resolute"]);
   });
 

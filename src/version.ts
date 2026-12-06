@@ -29,10 +29,13 @@ function compareFragment(a: string, b: string): number {
   return 0;
 }
 
+// The version as Debian file names carry it.
+export const withoutEpoch = (v: string): string => v.slice(v.indexOf(":") + 1);
+
 function split(v: string): { epoch: bigint; upstream: string; revision: string } {
   const colon = v.indexOf(":");
   const epoch = colon < 0 ? 0n : BigInt(v.slice(0, colon) || "0");
-  const rest = v.slice(colon + 1);
+  const rest = withoutEpoch(v);
   const dash = rest.lastIndexOf("-");
   return dash < 0
     ? { epoch, upstream: rest, revision: "" }
@@ -44,4 +47,11 @@ export function compareVersions(a: string, b: string): number {
   const y = split(b);
   if (x.epoch !== y.epoch) return x.epoch < y.epoch ? -1 : 1;
   return compareFragment(x.upstream, y.upstream) || compareFragment(x.revision, y.revision);
+}
+
+// The upstream version without anything from the first "~": "1:0.1.1-2~ubuntu24.04" -> "0.1.1".
+export function upstreamVersion(v: string): string {
+  const { upstream } = split(v);
+  const tilde = upstream.indexOf("~");
+  return tilde < 0 ? upstream : upstream.slice(0, tilde);
 }

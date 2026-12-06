@@ -1,12 +1,11 @@
-import type { Arch, Suite } from "./deb";
+import * as openpgp from "openpgp";
+import { sha256Hex } from "./bytes";
+import { ARCHS, type Arch, type Suite } from "./deb";
 import type { Env } from "./env";
-import { sha256Hex } from "./http";
 import { signRelease } from "./sign";
 import { listRecords, type PackageRecord } from "./store";
 import { compareVersions } from "./version";
-import * as openpgp from "openpgp";
 
-const ARCHS: Arch[] = ["amd64", "arm64"];
 const MAX_ATTEMPTS = 5;
 // Checksums and location come from the stored record, never from the uploaded control file.
 const DERIVED = new Set(["filename", "size", "md5sum", "sha1", "sha256", "sha512"]);
@@ -76,7 +75,7 @@ async function attemptSuite(
     await env.BUCKET.put(`${dists}/${f.path.replace(/[^/]+$/, "")}by-hash/SHA256/${await sha256Hex(f.bytes)}`, f.bytes);
   }
 
-  const { inRelease } = await signRelease(await buildRelease(suite, files, now()), env.SIGNING_KEY);
+  const inRelease = await signRelease(await buildRelease(suite, files, now()), env.SIGNING_KEY);
   const written = await env.BUCKET.put(`${dists}/InRelease`, inRelease, {
     onlyIf: previous ? { etagMatches: previous.etag } : { etagDoesNotMatch: "*" },
   });
@@ -113,7 +112,7 @@ export async function syncPlainFiles(env: Env, suite: Suite): Promise<void> {
 }
 
 // The records are listed once per round for all pending suites; only suites that lost their swap go round again.
-export async function rebuild(env: Env, suites: Suite[], now: () => Date = () => new Date()): Promise<void> {
+export async function rebuild(env: Env, suites: readonly Suite[], now: () => Date = () => new Date()): Promise<void> {
   let pending = [...suites];
   for (let attempt = 0; attempt < MAX_ATTEMPTS && pending.length > 0; attempt++) {
     const previous: (R2Object | null)[] = [];

@@ -1,4 +1,5 @@
 import type { JWTVerifyGetKey } from "jose";
+import { concat } from "./bytes";
 
 export type Deps = { fetch: typeof fetch; jwks: JWTVerifyGetKey; now: () => Date };
 
@@ -38,17 +39,11 @@ export async function readCapped(
     }
     chunks.push(value);
   }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.length;
-  }
-  return out;
+  return concat(chunks);
 }
 
 export async function readJson(request: Request, max: number): Promise<unknown> {
-  const tooLarge = () => new HttpError(400, `request body exceeds ${max} bytes`);
+  const tooLarge = () => new HttpError(413, `request body exceeds ${max} bytes`);
   if (Number(request.headers.get("content-length") ?? 0) > max) throw tooLarge();
   const bytes = await readCapped(request.body, max, tooLarge);
   try {
@@ -56,9 +51,4 @@ export async function readJson(request: Request, max: number): Promise<unknown> 
   } catch {
     throw new HttpError(400, "request body is not JSON");
   }
-}
-
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

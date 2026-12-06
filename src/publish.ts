@@ -1,10 +1,12 @@
 import type { Grant, PackageKind } from "./allowlist";
+import { sha256Hex } from "./bytes";
 import { DebFormatError, readControl, suitesFor, type Control, type Suite } from "./deb";
 import type { Env } from "./env";
-import { HttpError, isObject, sha256Hex, type Deps, type LogFields } from "./http";
+import { HttpError, isObject, type Deps, type LogFields } from "./http";
 import { rebuild } from "./indexes";
 import { ProvenanceError, verifyProvenance } from "./provenance";
-import { ConflictError, poolKey, putPackage, recordKey, type PackageRecord } from "./store";
+import { ConflictError, getRecord, poolKey, putPackage, recordKey, type PackageRecord } from "./store";
+import { upstreamVersion } from "./version";
 
 type Producer = Extract<Grant, { kind: "producer" }>;
 type Asset = { name: string; bundle: unknown };
@@ -19,15 +21,6 @@ const ASSET_NAME = /^[A-Za-z0-9._+~-]+\.deb$/;
 // Own properties only: "constructor" is a valid package name.
 const kindOf = (grant: Producer, pkg: string): PackageKind | undefined =>
   Object.hasOwn(grant.packages, pkg) ? grant.packages[pkg] : undefined;
-
-// Version minus epoch and Debian revision, cut at the first "~": "1:0.1.1-2~ubuntu24.04" -> "0.1.1".
-export function upstreamVersion(version: string): string {
-  let v = version.slice(version.indexOf(":") + 1);
-  const dash = v.lastIndexOf("-");
-  if (dash >= 0) v = v.slice(0, dash);
-  const tilde = v.indexOf("~");
-  return tilde >= 0 ? v.slice(0, tilde) : v;
-}
 
 function parseBody(raw: unknown): { tag: string; assets: Asset[] } {
   if (!isObject(raw) || typeof raw.tag !== "string" || !Array.isArray(raw.assets)) {
@@ -146,7 +139,6 @@ async function verifyAsset(
 
 export async function publish(env: Env, deps: Deps, grant: Grant, raw: unknown, log: LogFields): Promise<Response> {
   if (grant.kind !== "producer") throw new HttpError(403, "not a producer");
-  log.repository = grant.repository;
   log.tag = grant.tag;
   const { tag, assets } = parseBody(raw);
   if (tag !== grant.tag) throw new HttpError(403, `token is for ${grant.tag}, not ${tag}`);
@@ -164,8 +156,8 @@ export async function publish(env: Env, deps: Deps, grant: Grant, raw: unknown, 
     const key = recordKey(r.package, r.version, r.architecture);
     if (keys.has(key)) throw new HttpError(422, `${name}: ${r.package} ${r.version} ${r.architecture} appears twice`);
     keys.add(key);
-    const existing = await env.BUCKET.get(key);
-    if (existing && ((await existing.json()) as PackageRecord).sha256 !== r.sha256) {
+    const existing = await getRecord(env, r.package, r.version, r.architecture);
+    if (existing && existing.record.sha256 !== r.sha256) {
       throw new HttpError(409, `${r.package} ${r.version} ${r.architecture} already exists with another digest`);
     }
   }

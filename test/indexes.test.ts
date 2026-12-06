@@ -1,46 +1,27 @@
-import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it, inject } from "vitest";
 import * as openpgp from "openpgp";
+import { beforeEach, describe, expect, inject, it } from "vitest";
+import { sha256Hex } from "../src/bytes";
+import { ARCHS, SUITES } from "../src/deb";
 import { buildPackages, buildRelease, rebuild, syncPlainFiles } from "../src/indexes";
-import { poolKey, putPackage, setYanked, type PackageRecord } from "../src/store";
-import type { Arch, Suite } from "../src/deb";
+import { putPackage, setYanked, type PackageRecord } from "../src/store";
+import { clearBucket, record, testEnv, text, wrapBucket } from "./helpers";
 
-const e = env as unknown as { BUCKET: R2Bucket; SIGNING_KEY: string };
+const e = testEnv();
 const enc = new TextEncoder();
 
-async function sha256(b: Uint8Array): Promise<string> {
-  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", b));
-  return [...d].map((x) => x.toString(16).padStart(2, "0")).join("");
-}
-
+// A record whose control carries stale Filename and SHA256 fields, which the index must replace.
 async function rec(pkg: string, version: string, over: Partial<PackageRecord> = {}): Promise<{ r: PackageRecord; body: Uint8Array }> {
   const body = enc.encode(`${pkg}_${version}`);
-  const sha = await sha256(body);
-  const arch = (over.architecture ?? "amd64") as Arch;
-  return {
-    body,
-    r: {
-      package: pkg,
-      version,
-      architecture: arch,
-      sha256: sha,
-      size: body.length,
-      filename: poolKey(pkg, version, arch, sha),
-      suites: ["noble"],
-      control: [
-        ["Package", pkg],
-        ["Version", version],
-        ["Architecture", arch],
-        ["Filename", "bogus"],
-        ["SHA256", "bogus"],
-        ["Description", "short\n long line"],
-      ],
-      yanked: false,
-      publishedAt: "2026-12-05T10:00:00Z",
-      publishedBy: "matchory/example@v1",
-      ...over,
-    },
-  };
+  const base = await record(pkg, version, body, over);
+  const control: [string, string][] = [
+    ["Package", pkg],
+    ["Version", version],
+    ["Architecture", base.architecture],
+    ["Filename", "bogus"],
+    ["SHA256", "bogus"],
+    ["Description", "short\n long line"],
+  ];
+  return { body, r: { ...base, control: over.control ?? control } };
 }
 
 async function publish(pkg: string, version: string, over: Partial<PackageRecord> = {}) {
@@ -49,27 +30,11 @@ async function publish(pkg: string, version: string, over: Partial<PackageRecord
   return r;
 }
 
-async function text(key: string): Promise<string> {
-  const o = await e.BUCKET.get(key);
-  if (!o) throw new Error(`missing ${key}`);
-  return o.text();
+async function gunzip(b: Uint8Array): Promise<string> {
+  return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
 }
 
-async function gunzip(b: ArrayBuffer): Promise<string> {
-  const s = new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"));
-  return new Response(s).text();
-}
-
-beforeEach(async () => {
-  let cursor: string | undefined;
-  do {
-    const page = await e.BUCKET.list({ cursor });
-    if (page.objects.length) await e.BUCKET.delete(page.objects.map((o) => o.key));
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-});
-
-const envWith = () => ({ BUCKET: e.BUCKET, SIGNING_KEY: inject("testKeySecretSubkey") });
+beforeEach(clearBucket);
 
 describe("buildPackages", () => {
   it("emits stanzas without stale checksum fields, excluding yanked and other suites/arches, sorted", async () => {
@@ -109,35 +74,33 @@ describe("buildRelease", () => {
     expect(out).toBe(
       "Origin: Matchory\nLabel: Matchory\nSuite: noble\nCodename: noble\n" +
         "Date: Sat, 05 Dec 2026 12:00:00 UTC\nArchitectures: amd64 arm64\nComponents: main\nAcquire-By-Hash: yes\n" +
-        `SHA256:\n ${await sha256(bytes)} 5 main/binary-amd64/Packages\n`,
+        `SHA256:\n ${await sha256Hex(bytes)} 5 main/binary-amd64/Packages\n`,
     );
     expect(out).not.toContain("Valid-Until");
   });
 });
 
 describe("rebuild", () => {
-  const suites: Suite[] = ["jammy", "noble", "resolute"];
-  const archs: Arch[] = ["amd64", "arm64"];
 
   it("writes complete signed indexes for every suite, even empty ones", async () => {
     const good = await publish("good", "1.0");
     await publish("ghost", "1.0");
     await setYanked(e, "ghost", "1.0", "amd64", true);
     await publish("tool", "1.0~ubuntu26.04", { suites: ["resolute"] });
-    await rebuild(envWith(), suites, () => new Date("2026-12-05T12:00:00Z"));
+    await rebuild(e, SUITES, () => new Date("2026-12-05T12:00:00Z"));
 
-    for (const s of suites) {
+    for (const s of SUITES) {
       const release = await text(`dists/${s}/Release`);
       expect(release).not.toContain("Valid-Until");
-      for (const a of archs) {
+      for (const a of ARCHS) {
         const dir = `dists/${s}/main/binary-${a}`;
         const plain = await e.BUCKET.get(`${dir}/Packages`);
         const gz = await e.BUCKET.get(`${dir}/Packages.gz`);
         const plainBytes = new Uint8Array(await plain!.arrayBuffer());
         const gzBytes = new Uint8Array(await gz!.arrayBuffer());
-        expect(await gunzip(gzBytes.buffer as ArrayBuffer)).toBe(new TextDecoder().decode(plainBytes));
+        expect(await gunzip(gzBytes)).toBe(new TextDecoder().decode(plainBytes));
         for (const [name, bytes] of [["Packages", plainBytes], ["Packages.gz", gzBytes]] as const) {
-          const hex = await sha256(bytes);
+          const hex = await sha256Hex(bytes);
           expect(release).toContain(` ${hex} ${bytes.length} main/binary-${a}/${name}\n`);
           const byHash = await e.BUCKET.get(`${dir}/by-hash/SHA256/${hex}`);
           expect(new Uint8Array(await byHash!.arrayBuffer())).toEqual(bytes);
@@ -166,22 +129,15 @@ describe("rebuild", () => {
     await expect(v2.signatures[0].verified).resolves.toBe(true);
   });
 
+  // Records every put's key and runs `onPut` before the write.
   function recording(onPut?: (key: string) => Promise<void>) {
     const puts: string[] = [];
-    const bucket = new Proxy(e.BUCKET, {
-      get(target, prop) {
-        if (prop === "put") {
-          return async (key: string, ...rest: unknown[]) => {
-            puts.push(key);
-            await onPut?.(key);
-            return (target.put as (...a: unknown[]) => unknown)(key, ...rest);
-          };
-        }
-        const v = Reflect.get(target, prop) as unknown;
-        return typeof v === "function" ? v.bind(target) : v;
-      },
-    }) as R2Bucket;
-    return { puts, env: { BUCKET: bucket, SIGNING_KEY: inject("testKeySecretSubkey") } };
+    const put = async (key: string, value: string | Uint8Array, options?: R2PutOptions) => {
+      puts.push(key);
+      await onPut?.(key);
+      return e.BUCKET.put(key, value, options);
+    };
+    return { puts, env: { ...e, BUCKET: wrapBucket({ put }) } };
   }
 
   // The amd64 Packages that the live InRelease names, fetched through by-hash.
@@ -225,7 +181,7 @@ describe("rebuild", () => {
       if (raced || !key.includes("/by-hash/")) return;
       raced = true;
       await publish("two", "1.0");
-      await rebuild(envWith(), ["noble"]);
+      await rebuild(e, ["noble"]);
     });
     await rebuild(renv, ["noble"]);
 
@@ -239,7 +195,7 @@ describe("rebuild", () => {
 
   it("retries after a lost swap and stamps the retry with a fresh clock reading", async () => {
     await publish("one", "1.0");
-    await rebuild(envWith(), ["noble"]);
+    await rebuild(e, ["noble"]);
     await publish("two", "1.0");
     let raced = false;
     const { puts, env: renv } = recording(async (key) => {
@@ -259,11 +215,11 @@ describe("rebuild", () => {
 
   it("refuses to copy a by-hash object that does not match the InRelease", async () => {
     await publish("good", "1.0");
-    await rebuild(envWith(), ["noble"]);
+    await rebuild(e, ["noble"]);
     const clear = await openpgp.readCleartextMessage({ cleartextMessage: await text("dists/noble/InRelease") });
     const hex = clear.getText().match(/^ ([0-9a-f]{64}) \d+ main\/binary-amd64\/Packages$/m)![1];
     await e.BUCKET.put(`dists/noble/main/binary-amd64/by-hash/SHA256/${hex}`, "Package: evil\n");
-    await expect(syncPlainFiles(envWith(), "noble")).rejects.toThrow(/does not match the InRelease/);
+    await expect(syncPlainFiles(e, "noble")).rejects.toThrow(/does not match the InRelease/);
   });
 
   it("gives up after five lost swaps", async () => {
@@ -277,14 +233,8 @@ describe("rebuild", () => {
   it("lists the records once for all suites when no swap is lost", async () => {
     await publish("one", "1.0");
     let lists = 0;
-    const bucket = new Proxy(e.BUCKET, {
-      get(target, prop) {
-        if (prop === "list") lists++;
-        const v = Reflect.get(target, prop) as unknown;
-        return typeof v === "function" ? v.bind(target) : v;
-      },
-    }) as R2Bucket;
-    await rebuild({ BUCKET: bucket, SIGNING_KEY: inject("testKeySecretSubkey") }, ["jammy", "noble", "resolute"]);
+    const list = (options?: R2ListOptions) => (lists++, e.BUCKET.list(options));
+    await rebuild({ ...e, BUCKET: wrapBucket({ list }) }, SUITES);
     expect(lists).toBe(1);
   });
 
@@ -296,7 +246,7 @@ describe("rebuild", () => {
       if (raced || !key.startsWith("dists/jammy/") || !key.includes("/by-hash/")) return;
       raced = true;
       await publish("two", "1.0");
-      await rebuild(envWith(), ["noble"]);
+      await rebuild(e, ["noble"]);
     });
     await rebuild(renv, ["jammy", "noble"]);
 
