@@ -49,6 +49,12 @@ publish-deb:
     attestations: read   # fetch the attestations
   steps:
     - uses: matchory/deb-repository/publish@<sha> # v1.0.0
+      with:
+        # Optional; every .deb of the release by default. Leave out builds for releases the repository does not serve:
+        # one of them fails the whole request.
+        patterns: |
+          *.ubuntu24.04_*.deb
+          *.ubuntu26.04_*.deb
 ```
 
 The action runs as a step of this job, so the token still names the allowlisted workflow. It fails the job on any non-200 answer and prints the publisher's error; its `results` output holds the results array. `publish/action.yml` shows the requests it makes, if a producer needs to make them another way.

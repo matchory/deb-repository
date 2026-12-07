@@ -4,7 +4,11 @@
 # The job needs `contents: read`, `id-token: write` and `attestations: read`, and must run in the allowlisted
 # workflow file on a tag push, after the release is published. See the README for the requirements on the packages.
 #
-#   - uses: matchory/deb-repository/publish@<sha>
+#   - uses: matchory/deb-repository/publish@<sha> # vX.Y.Z
+#     with:
+#       patterns: |
+#         *.ubuntu24.04_*.deb
+#         *.ubuntu26.04_*.deb
 name: Publish to deb.matchory.net
 description: Send a release's attested .deb assets to the deb.matchory.net publisher
 
@@ -12,6 +16,11 @@ inputs:
   tag:
     description: Release tag; defaults to the tag the workflow runs for
     default: ${{ github.ref_name }}
+  patterns:
+    description: >-
+      Newline-separated globs naming the release's .deb assets to publish; defaults to every .deb. The publisher refuses
+      the whole request if one package is for a release it does not serve, so leave those out here.
+    default: "*.deb"
   github-token:
     description: Token that can read the release assets and their attestations
     default: ${{ github.token }}
@@ -29,11 +38,20 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         TAG: ${{ inputs.tag }}
+        PATTERNS: ${{ inputs.patterns }}
       run: |
         set -euo pipefail
         work=$(mktemp -d)
         mkdir "$work/debs" "$work/assets"
-        gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir "$work/debs"
+        args=()
+        while IFS= read -r pattern; do
+          [ -n "${pattern//[[:space:]]/}" ] || continue
+          [[ "$pattern" == *.deb ]] || { echo "::error::pattern $pattern does not end in .deb" >&2; exit 1; }
+          args+=(--pattern "$pattern")
+        done <<<"$PATTERNS"
+        [ "${#args[@]}" -gt 0 ] || { echo "::error::no patterns given" >&2; exit 1; }
+        # Fails when no asset matches.
+        gh release download "$TAG" --repo "$GITHUB_REPOSITORY" "${args[@]}" --dir "$work/debs"
 
         for deb in "$work"/debs/*.deb; do
           name=$(basename "$deb")
