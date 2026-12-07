@@ -6,6 +6,9 @@ import { concat } from "./bytes";
 const SUITE_FOR_RELEASE = { "24.04": "noble", "26.04": "resolute" } as const;
 export type Suite = (typeof SUITE_FOR_RELEASE)[keyof typeof SUITE_FOR_RELEASE];
 export const SUITES: readonly Suite[] = Object.values(SUITE_FOR_RELEASE);
+export const RELEASE_FOR_SUITE = Object.fromEntries(
+  Object.entries(SUITE_FOR_RELEASE).map(([release, suite]) => [suite, release]),
+) as Record<Suite, string>;
 
 export const ARCHS = ["amd64", "arm64"] as const;
 export type Arch = (typeof ARCHS)[number];
