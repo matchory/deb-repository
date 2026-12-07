@@ -2,6 +2,7 @@ import * as openpgp from "openpgp";
 import { sha256Hex } from "./bytes";
 import { ARCHS, type Arch, type Suite } from "./deb";
 import type { Env } from "./env";
+import { buildIndexPage, keyInfo } from "./page";
 import { signRelease } from "./sign";
 import { IMMUTABLE, MUTABLE, listRecords, type PackageRecord } from "./store";
 import { compareVersions } from "./version";
@@ -129,10 +130,11 @@ export async function syncPlainFiles(env: Env, suite: Suite): Promise<void> {
 // The records are listed once per round for all pending suites; only suites that lost their swap go round again.
 export async function rebuild(env: Env, suites: readonly Suite[], now: () => Date = () => new Date()): Promise<void> {
   let pending = [...suites];
+  let records: PackageRecord[] = [];
   for (let attempt = 0; attempt < MAX_ATTEMPTS && pending.length > 0; attempt++) {
     const previous: (R2Object | null)[] = [];
     for (const suite of pending) previous.push(await env.BUCKET.head(`dists/${suite}/InRelease`));
-    const records = await listRecords(env);
+    records = await listRecords(env);
     const lost: Suite[] = [];
     for (const [i, suite] of pending.entries()) {
       if (!(await attemptSuite(env, suite, previous[i], records, now))) lost.push(suite);
@@ -141,6 +143,12 @@ export async function rebuild(env: Env, suites: readonly Suite[], now: () => Dat
   }
   if (pending.length > 0) throw new Error(`could not publish ${pending.join(", ")}: too many concurrent rebuilds`);
   for (const suite of suites) await syncPlainFiles(env, suite);
+  // From the last listing; the hourly rebuild of every suite catches up with anything it missed.
+  if (suites.length > 0) {
+    await env.BUCKET.put("index.html", buildIndexPage(records, await keyInfo(env.SIGNING_KEY), now()), {
+      httpMetadata: { ...MUTABLE, contentType: "text/html; charset=utf-8" },
+    });
+  }
 }
 
 // Deletes by-hash files that only expired Releases name; those the live InRelease names are kept regardless. Not atomic:

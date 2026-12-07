@@ -12,11 +12,20 @@ const binaryFixtures = {
   },
 };
 
+// As wrangler.jsonc's Text rule bundles them: .html files are imported as strings.
+const htmlAsText = {
+  name: "html-as-text",
+  load(id: string) {
+    if (!id.endsWith(".html")) return null;
+    return `export default ${JSON.stringify(readFileSync(id, "utf8"))};`;
+  },
+};
+
 export default defineConfig({
   test: {
     projects: [
       {
-        plugins: [binaryFixtures, cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" } })],
+        plugins: [binaryFixtures, htmlAsText, cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" } })],
         test: {
           name: "workers",
           include: ["test/*.test.ts"],
@@ -25,6 +34,7 @@ export default defineConfig({
       },
       // Checks that need a process (gpgv), which workerd cannot start.
       {
+        plugins: [htmlAsText],
         test: {
           name: "node",
           include: ["test/node/*.test.ts"],

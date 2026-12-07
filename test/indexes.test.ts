@@ -205,7 +205,8 @@ describe("rebuild", () => {
     });
     let calls = 0;
     await rebuild(renv, ["noble"], () => new Date(Date.UTC(2026, 11, 5, 12, 0, calls++)));
-    expect(calls).toBe(2);
+    // One reading per attempt, plus the index page's.
+    expect(calls).toBe(3);
     expect(puts.filter((k) => k === "dists/noble/InRelease")).toHaveLength(2);
     expect(await text("dists/noble/Release")).toContain("Date: Sat, 05 Dec 2026 12:00:01 UTC");
     expect(await livePackages("noble")).toContain("Package: two");
