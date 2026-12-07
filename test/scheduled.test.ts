@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { SUITES } from "../src/deb";
 import worker from "../src/worker";
-import { clearBucket, testEnv, text } from "./helpers";
+import { clearBucket, testEnv, text, wrapBucket } from "./helpers";
 
 beforeEach(clearBucket);
 
@@ -15,5 +15,21 @@ describe("scheduled", () => {
       expect(validUntil - date).toBe(24 * 60 * 60 * 1000);
       expect(Math.abs(date - Date.now())).toBeLessThan(60_000);
     }
+  });
+
+  it("prunes before it re-signs, and a failed prune does not stop the re-signing", async () => {
+    const e = testEnv();
+    let failed = false;
+    // The first read of an InRelease is the prune's; failing it must leave the rebuild that follows untouched.
+    const get = (key: string, options?: R2GetOptions) => {
+      if (!failed && key.endsWith("/InRelease")) {
+        failed = true;
+        throw new Error("R2 unavailable");
+      }
+      return e.BUCKET.get(key, options);
+    };
+    await worker.scheduled({} as ScheduledController, { ...e, BUCKET: wrapBucket({ get }) });
+    expect(failed).toBe(true);
+    for (const s of SUITES) expect(await text(`dists/${s}/Release`)).toContain(`Codename: ${s}\n`);
   });
 });

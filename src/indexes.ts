@@ -11,8 +11,8 @@ const MAX_ATTEMPTS = 5;
 // re-signs every suite, which leaves the rest of the day as slack for missed runs.
 const VALIDITY_MS = 24 * 60 * 60 * 1000;
 // Every run re-puts the by-hash files the new InRelease names, refreshing their upload time. A Release that names a file
-// was therefore signed no later than the file's last upload, so one not uploaded for two validity periods is named only
-// by Releases apt already refuses.
+// was therefore signed at most moments after the file's last upload, so one not uploaded for two validity periods is
+// named only by Releases apt already refuses.
 const PRUNE_AFTER_MS = 2 * VALIDITY_MS;
 // An index file line in a Release's SHA256 list.
 const INDEX_LINE = /^ ([0-9a-f]{64}) (\d+) (main\/binary-[^/]+\/Packages(?:\.gz)?)$/gm;
@@ -140,8 +140,8 @@ export async function rebuild(env: Env, suites: readonly Suite[], now: () => Dat
   for (const suite of suites) await syncPlainFiles(env, suite);
 }
 
-// Deletes by-hash files that only expired Releases name. Run it after a rebuild of the same suites, which refreshes the
-// upload time of every file the live InRelease names; those are kept regardless.
+// Deletes by-hash files that only expired Releases name; those the live InRelease names are kept regardless. Not atomic:
+// a publish that brings back an old file while this runs can lose it, so run a rebuild of the same suites right after.
 export async function pruneByHash(env: Env, suites: readonly Suite[], now: () => Date = () => new Date()): Promise<void> {
   const cutoff = now().getTime() - PRUNE_AFTER_MS;
   for (const suite of suites) {
