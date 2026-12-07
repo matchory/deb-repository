@@ -1,34 +1,54 @@
-# Publishes a GitHub release for a version tag, so producers can pin the publish action by version and Dependabot can
-# propose updates. Only vMAJOR.MINOR.PATCH tags on a commit of main are released; the tag rulesets keep them in place.
+# Completes a release published in the GitHub UI: checks it, then sets its notes to the version's section of
+# CHANGELOG.md at the tagged commit. Releases let producers pin the publish action by version, and Dependabot propose
+# updates. The tag rulesets keep v* tags in place, and the organization makes releases immutable.
 name: release
 
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
 
 permissions: {}
 
 jobs:
-  release:
+  notes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      - name: Create the release
+      - name: Check the release and set its notes from the changelog
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
             echo "::error::$TAG is not vMAJOR.MINOR.PATCH"
             exit 1
           fi
+          version=${BASH_REMATCH[1]}
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
           # identical or behind: the tagged commit is main itself or one of its ancestors.
-          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$sha" --jq .status)
           if [ "$status" != identical ] && [ "$status" != behind ]; then
-            echo "::error::$TAG points to $GITHUB_SHA, which is not on main ($status)"
+            echo "::error::$TAG points to $sha, which is not on main ($status)"
             exit 1
           fi
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$TAG"
+
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md?ref=$sha" \
+            > "$RUNNER_TEMP/CHANGELOG.md"
+          # The lines after "## [<version>] - <date>", up to the next version heading, without outer blank lines.
+          awk -v heading="## [$version] - " '
+            /^## \[/ { inside = index($0, heading) == 1; next }
+            inside { lines[++n] = $0 }
+            END {
+              first = 1; while (first <= n && lines[first] ~ /^[[:space:]]*$/) first++
+              last = n; while (last >= first && lines[last] ~ /^[[:space:]]*$/) last--
+              for (i = first; i <= last; i++) print lines[i]
+            }' "$RUNNER_TEMP/CHANGELOG.md" > "$RUNNER_TEMP/notes.md"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "::error::CHANGELOG.md at $sha has no section '## [$version] - <date>'"
+            exit 1
+          fi
+
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"

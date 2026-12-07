@@ -132,18 +132,19 @@ Retiring a release: do not just remove its entry. Every stored record that names
 
 ## Releases
 
-Version tags release the `publish` action. The Worker does not follow them: it deploys on every push to `main`, after the `production` approval.
+Releases version the `publish` action. The Worker does not follow them: it deploys from `main`, after the `production` approval.
 
 The version follows semver for producers: a major version for a change a producer has to act on (an input, the request the action sends, a requirement on the release), a minor version for a new capability, a patch version for a fix.
 
-To release, tag a commit of `main` with a signed tag and push it:
+[`CHANGELOG.md`](CHANGELOG.md) lists what changed for producers. A pull request that changes something producers notice adds a line under `## [Unreleased]`; Worker-internal changes and dependency updates stay out.
 
-```
-git tag -s v1.2.3 -m v1.2.3 <commit>
-git push origin v1.2.3
-```
+To release:
 
-The `release` workflow checks the tag's form and that the commit is on `main`, then publishes the release with generated notes. Only the Infrastructure team can create `v*` tags. Releases are immutable, and a `v*` tag can be neither moved nor deleted, so a published version always names the same code.
+1. Open a pull request that renames `## [Unreleased]` to `## [1.2.3] - <date>` and adds a new, empty `## [Unreleased]` above it. Merge it.
+2. In Releases, draft a new release: tag `v1.2.3`, created on publish from `main`. Leave the notes empty and publish.
+3. The `release` workflow checks that the tag has the form `vMAJOR.MINOR.PATCH` and that its commit is on `main`, then sets the release's title to the tag and its notes to the version's section of `CHANGELOG.md` at that commit.
+
+If the workflow fails, its log names the cause, and the release keeps its notes. Releases are immutable: a published version's tag can be neither moved nor deleted, and only the Infrastructure team can create `v*` tags. Fix a broken release by publishing the next version.
 
 ## Sigstore trust root
 
