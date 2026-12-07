@@ -138,6 +138,8 @@ Admin endpoints answer 400 for a bad body (including a package name, version or 
 
 The repository is signed with an ed25519 key. The primary key is kept offline. A signing subkey is stored as the Worker secret `SIGNING_KEY`, so a compromised Worker exposes the subkey only. Clients trust the primary key, which `matchory.asc` carries along with its current subkeys.
 
+Each `Release` is valid for one day (`Valid-Until`), and a cron trigger rebuilds and re-signs every suite hourly, so a frozen or replayed index goes stale within a day. If the Worker stops re-signing for a day, apt refuses this repository until it signs again; an admin rebuild does that at once.
+
 Rotating the subkey: create a new signing subkey from the offline primary, export the new public key and replace `matchory.asc` with it, then `npx wrangler secret put SIGNING_KEY` with the new subkey. Clients need no change. Rotating the primary key means a new key file that every client has to install.
 
 ## Sigstore trust root

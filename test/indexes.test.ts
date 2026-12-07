@@ -68,15 +68,14 @@ describe("buildPackages", () => {
 });
 
 describe("buildRelease", () => {
-  it("lists files with sha256 and size, fixed field order, no Valid-Until", async () => {
+  it("lists files with sha256 and size, fixed field order, valid for a day", async () => {
     const bytes = enc.encode("hello");
     const out = await buildRelease("noble", [{ path: "main/binary-amd64/Packages", bytes }], new Date("2026-12-05T12:00:00Z"));
     expect(out).toBe(
       "Origin: Matchory\nLabel: Matchory\nSuite: noble\nCodename: noble\n" +
-        "Date: Sat, 05 Dec 2026 12:00:00 UTC\nArchitectures: amd64 arm64\nComponents: main\nAcquire-By-Hash: yes\n" +
+        "Date: Sat, 05 Dec 2026 12:00:00 UTC\nValid-Until: Sun, 06 Dec 2026 12:00:00 UTC\nArchitectures: amd64 arm64\nComponents: main\nAcquire-By-Hash: yes\n" +
         `SHA256:\n ${await sha256Hex(bytes)} 5 main/binary-amd64/Packages\n`,
     );
-    expect(out).not.toContain("Valid-Until");
   });
 });
 
@@ -91,7 +90,7 @@ describe("rebuild", () => {
 
     for (const s of SUITES) {
       const release = await text(`dists/${s}/Release`);
-      expect(release).not.toContain("Valid-Until");
+      expect(release).toContain("Valid-Until: Sun, 06 Dec 2026 12:00:00 UTC\n");
       for (const a of ARCHS) {
         const dir = `dists/${s}/main/binary-${a}`;
         const plain = await e.BUCKET.get(`${dir}/Packages`);

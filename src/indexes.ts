@@ -7,6 +7,9 @@ import { listRecords, type PackageRecord } from "./store";
 import { compareVersions } from "./version";
 
 const MAX_ATTEMPTS = 5;
+// apt refuses a Release past its Valid-Until, so a frozen or replayed index goes stale within a day. The hourly cron
+// re-signs every suite, which leaves the rest of the day as slack for missed runs.
+const VALIDITY_MS = 24 * 60 * 60 * 1000;
 // Checksums and location come from the stored record, never from the uploaded control file.
 const DERIVED = new Set(["filename", "size", "md5sum", "sha1", "sha256", "sha512"]);
 
@@ -24,6 +27,8 @@ export function buildPackages(records: PackageRecord[], suite: Suite, arch: Arch
     .join("\n");
 }
 
+const aptDate = (d: Date) => d.toUTCString().replace("GMT", "UTC");
+
 export async function buildRelease(
   suite: Suite,
   files: { path: string; bytes: Uint8Array }[],
@@ -38,7 +43,8 @@ export async function buildRelease(
       "Label: Matchory",
       `Suite: ${suite}`,
       `Codename: ${suite}`,
-      `Date: ${date.toUTCString().replace("GMT", "UTC")}`,
+      `Date: ${aptDate(date)}`,
+      `Valid-Until: ${aptDate(new Date(date.getTime() + VALIDITY_MS))}`,
       `Architectures: ${ARCHS.join(" ")}`,
       "Components: main",
       "Acquire-By-Hash: yes",
