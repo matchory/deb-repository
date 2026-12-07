@@ -1,20 +1,20 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Grant } from "../src/authorize";
-import { claimPackage } from "../src/owners";
+import { claimPackage, namedAfter } from "../src/owners";
 import { clearBucket, deps, stubFetch, testEnv, wrapBucket } from "./helpers";
 
 beforeEach(clearBucket);
 
 const grant = (repositoryId: string): Extract<Grant, { kind: "producer" }> => ({
   kind: "producer",
-  repository: `matchory/repo-${repositoryId}`,
+  repository: "matchory/tool",
   repositoryId,
   workflow: ".github/workflows/release.yml",
   tag: "v1.0.0",
 });
 
 describe("claimPackage", () => {
-  it("of two first claims racing for a name, exactly one wins", async () => {
+  it("of two first claims racing for a name (a repository deleted and created again), exactly one wins", async () => {
     const e = testEnv();
     // Both read "no owner" before either writes.
     let reads = 0;
@@ -31,5 +31,19 @@ describe("claimPackage", () => {
     const results = await Promise.allSettled([claimPackage(env, d, "tool", grant("1")), claimPackage(env, d, "tool", grant("2"))]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((r) => r.status === "rejected")).toMatchObject([{ reason: { status: 403 } }]);
+  });
+});
+
+describe("namedAfter", () => {
+  it("accepts the repository's own name, in lower case", () => {
+    expect(namedAfter("crawl-signer", "matchory/crawl-signer")).toBe(true);
+    expect(namedAfter("tool", "matchory/Tool")).toBe(true);
+  });
+
+  it("refuses any other name, a longer one starting with the repository's included", () => {
+    expect(namedAfter("pam-entra-sudo", "matchory/pam")).toBe(false);
+    expect(namedAfter("reboot-orchestrator-docker", "matchory/reboot-orchestrator")).toBe(false);
+    expect(namedAfter("crawl", "matchory/crawl-signer")).toBe(false);
+    expect(namedAfter("openssh-server", "matchory/crawl-signer")).toBe(false);
   });
 });

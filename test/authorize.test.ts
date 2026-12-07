@@ -19,10 +19,11 @@ describe("authorize", () => {
     });
   });
 
-  it("refuses another organization, a private repository, a branch, another event or a malformed tag", () => {
+  it("refuses another organization, a private repository, an unprotected tag, a branch, another event or a malformed tag", () => {
     expect(producer({ repository_owner_id: "1" })).toBeNull();
     expect(producer({ repository_visibility: "private" })).toBeNull();
     expect(producer({ repository_visibility: "internal" })).toBeNull();
+    expect(producer({ ref_protected: "false" })).toBeNull();
     expect(producer({ ref: "refs/heads/main", job_workflow_ref: "matchory/tool/.github/workflows/release.yml@refs/heads/main" })).toBeNull();
     expect(producer({ event_name: "workflow_dispatch" })).toBeNull();
     expect(producer({ ref: "refs/tags/v1.2", job_workflow_ref: "matchory/tool/.github/workflows/release.yml@refs/tags/v1.2" })).toBeNull();

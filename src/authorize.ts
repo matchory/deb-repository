@@ -1,7 +1,9 @@
 import type { GithubClaims } from "./oidc";
 
-// Producers: any public repository of the organization, publishing from a version tag with the workflow the token
-// names. Which packages a repository may publish is settled per name by its first publish (owners.ts).
+// Producers: any public repository of the organization, publishing from a protected version tag with the workflow the
+// token names. The tag must be protected (a ruleset limits who creates, moves or deletes it), or anyone with write
+// access could tag an unreviewed commit whose workflow they changed. Which packages a repository may publish: those
+// named after it, each owned by the first repository to publish it (owners.ts).
 export const ORGANIZATION_ID = "70134311";
 // Yank and rebuild: this repository's admin workflow, started by hand on main, in its `admin` environment, which
 // requires a reviewer.
@@ -20,7 +22,13 @@ const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 
 export function authorize(c: GithubClaims): Grant | null {
   const tag = VERSION_TAG.exec(c.ref)?.[1];
-  if (tag && c.event_name === "push" && c.repository_owner_id === ORGANIZATION_ID && c.repository_visibility === "public") {
+  if (
+    tag &&
+    c.event_name === "push" &&
+    c.ref_protected === "true" &&
+    c.repository_owner_id === ORGANIZATION_ID &&
+    c.repository_visibility === "public"
+  ) {
     // The repository's own workflow file at the tag: a reusable workflow from elsewhere has another prefix.
     const prefix = `${c.repository}/`;
     const suffix = `@${c.ref}`;

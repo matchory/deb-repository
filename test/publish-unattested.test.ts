@@ -12,10 +12,12 @@ vi.mock("../src/provenance", () => ({
 beforeEach(clearBucket);
 
 const REBOOT_PKG = "reboot-orchestrator-dpkg";
+// The fixture package, published from a repository named after it.
+const REBOOT_REPO = "matchory/reboot-orchestrator-dpkg";
 const owner = `state/owners/${REBOOT_PKG}.json`;
 
-async function publishReboot(opts: Parameters<typeof stubFetch>[2] = {}, claims = producerClaims()) {
-  const stub = stubFetch("v0.1.1", { [REBOOT]: deb(REBOOT) }, opts);
+async function publishReboot(opts: Parameters<typeof stubFetch>[2] = {}, claims = producerClaims("v0.1.1", REBOOT_REPO, "1111")) {
+  const stub = stubFetch("v0.1.1", { [REBOOT]: deb(REBOOT) }, { repository: claims.repository, ...opts });
   const res = await call(
     "/v1/publish",
     { tag: "v0.1.1", assets: [{ name: REBOOT, bundle: bundles[ARM] }] },
@@ -43,7 +45,15 @@ describe("package names", () => {
     const { res, lookups } = await publishReboot();
     expect(res.status).toBe(200);
     expect(lookups).toEqual([REBOOT_PKG]);
-    expect(JSON.parse(await text(owner))).toMatchObject({ repository_id: "1454270496", repository: REPO });
+    expect(JSON.parse(await text(owner))).toMatchObject({ repository_id: "1111", repository: REBOOT_REPO });
+  });
+
+  it("refuses a package not named after the repository: 403, nothing written", async () => {
+    const { res, error, lookups } = await publishReboot({}, producerClaims("v0.1.1", REPO, "1454270496"));
+    expect(res.status).toBe(403);
+    expect(error).toMatch(/reboot-orchestrator-dpkg is not named after matchory\/pam-entra-sudo/);
+    expect(lookups).toEqual([]);
+    expect(await bucketKeys()).toEqual([]);
   });
 
   it("puts a version without ~ubuntuNN.NN in every suite", async () => {
@@ -58,8 +68,8 @@ describe("package names", () => {
     expect(again.lookups).toEqual([]);
   });
 
-  it("refuses a name another repository owns, even after that repository's rename: 403, nothing written", async () => {
-    await publishReboot({}, producerClaims("v0.1.1", REPO, "999"));
+  it("refuses a name another repository owns, even a new repository under the same name: 403, nothing written", async () => {
+    await publishReboot({}, producerClaims("v0.1.1", REBOOT_REPO, "999"));
     const before = await bucketKeys();
     const { res, error } = await publishReboot();
     expect(res.status).toBe(403);
@@ -85,10 +95,10 @@ describe("package names", () => {
     await putPackage(testEnv(), await record(REBOOT_PKG, "0.1.0", body, { publishedBy: "matchory/someone-else@v0.1.0" }), body);
     expect((await publishReboot()).res.status).toBe(403);
     await clearBucket();
-    await putPackage(testEnv(), await record(REBOOT_PKG, "0.1.0", body, { publishedBy: `${REPO}@v0.1.0` }), body);
+    await putPackage(testEnv(), await record(REBOOT_PKG, "0.1.0", body, { publishedBy: `${REBOOT_REPO}@v0.1.0` }), body);
     const { res, lookups } = await publishReboot();
     expect(res.status).toBe(200);
     expect(lookups).toEqual([]);
-    expect(JSON.parse(await text(owner))).toMatchObject({ repository: REPO });
+    expect(JSON.parse(await text(owner))).toMatchObject({ repository: REBOOT_REPO });
   });
 });

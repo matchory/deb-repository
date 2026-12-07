@@ -38,8 +38,18 @@ async function inUbuntu(deps: Deps, pkg: string): Promise<boolean> {
   return body.entries.length > 0;
 }
 
+// A repository publishes the package named after it: matchory/crawl-signer publishes crawl-signer. So no repository
+// can take a name another project will publish under later. Not a prefix: a repository named "crawl" could then
+// claim crawl-signer before crawl-signer's first publish.
+export function namedAfter(pkg: string, repository: string): boolean {
+  return pkg === repository.slice(repository.indexOf("/") + 1).toLowerCase();
+}
+
 // Lets `grant`'s repository publish `pkg`, claiming the name if no repository holds it yet; otherwise 403.
 export async function claimPackage(env: Env, deps: Deps, pkg: string, grant: Producer): Promise<void> {
+  if (!namedAfter(pkg, grant.repository)) {
+    throw new HttpError(403, `package ${pkg} is not named after ${grant.repository}`);
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     const owner = await readOwner(env, pkg);
     if (owner) {

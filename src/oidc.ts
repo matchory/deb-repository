@@ -9,6 +9,7 @@ export type GithubClaims = {
   repository_id: string;
   repository_owner_id: string;
   repository_visibility: string;
+  ref_protected: string;
   job_workflow_ref: string;
   ref: string;
   event_name: string;
@@ -28,6 +29,7 @@ const REQUIRED = [
   "repository_id",
   "repository_owner_id",
   "repository_visibility",
+  "ref_protected",
   "job_workflow_ref",
   "ref",
   "event_name",

@@ -16,10 +16,11 @@ The public key is published at `https://deb.matchory.net/matchory.asc`; save it 
 
 A release workflow must meet these requirements, after it has built the `.deb` files and published them as release assets:
 
-1. The repository is a public repository of the matchory organization. No registration is needed: see [Package names](#package-names) for which packages it may publish.
-2. The `.deb` files carry authoritative control data. `Package` must be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A version ending in `~ubuntuNN.NN` (24.04 or 26.04) is a build for that release and goes to its suite only; any other version goes to all suites.
-3. Each `.deb` must be attested with `actions/attest-build-provenance` by the workflow file that publishes it, at `refs/tags/<tag>`: any run of that workflow at that tag counts, but the attest step must run in that file itself, not in a reusable workflow.
-4. A job must call `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
+1. The repository is a public repository of the matchory organization, and publishes the package named after it (see [Package names](#package-names)). No registration is needed.
+2. Its `v*` tags are protected: a tag ruleset limits who may create them and forbids moving or deleting them. The token's `ref_protected` claim must be `true`; without it, anyone with write access could tag an unreviewed commit whose workflow they changed, and publish from it.
+3. The `.deb` files carry authoritative control data. `Package` must be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A version ending in `~ubuntuNN.NN` (24.04 or 26.04) is a build for that release and goes to its suite only; any other version goes to all suites.
+4. Each `.deb` must be attested with `actions/attest-build-provenance` by the workflow file that publishes it, at `refs/tags/<tag>`: any run of that workflow at that tag counts, but the attest step must run in that file itself, not in a reusable workflow.
+5. A job must call `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
 
 The Worker takes the workflow from the token, which must come from a tag push of a file under `.github/workflows/` in the repository itself (`job_workflow_ref` is that file at the tag), and checks each attestation against that same file. The publish job must therefore live in the workflow file that attests, not in a reusable workflow.
 
@@ -68,7 +69,7 @@ Success is `200` with `{"results": [{"name", "status": "created" | "unchanged"}]
 | --- | --- | --- |
 | 400 | Malformed body, invalid or duplicate asset name, too many assets | no |
 | 401 | Missing, invalid or expired token | yes, with a fresh token |
-| 403 | Token not from a public repository of the organization at a version tag, tag not matching the token, a package another repository owns, or a new name Ubuntu already uses | no |
+| 403 | Token not from a public repository of the organization at a protected version tag, tag not matching the token, a package not named after the repository, a package another repository owns, or a new name Ubuntu already uses | no |
 | 409 | The version already exists with another digest | no; ship a new version |
 | 413 | The request body is over 4 MiB, or a `.deb` or the set of assets is too large | no |
 | 422 | Asset missing from the release, provenance does not verify (see [Sigstore trust root](#sigstore-trust-root) if every attestation fails), malformed `.deb`, version does not match the tag, or the same package, version and architecture twice | no, after fixing the cause; a release that was not yet readable can be retried |
@@ -76,7 +77,9 @@ Success is `200` with `{"results": [{"name", "status": "created" | "unchanged"}]
 
 ## Package names
 
-A package name belongs to the repository that first publishes it. The Worker records the owner by repository id in `state/owners/<package>.json`, so renaming the repository keeps it, and refuses any other repository's publish of that name with 403. Names match `^[a-z0-9][a-z0-9+.-]+$`. A name published before owners were recorded belongs to the repository its records name.
+A repository publishes one package: the one named after it, in lower case (`matchory/crawl-signer` publishes `crawl-signer`). No repository can take a name another project will publish under later; a prefix is not enough, or a repository named `crawl` could claim `crawl-signer` first.
+
+The first publish also records the owner by repository id in `state/owners/<package>.json`. A repository deleted and created again under the same name by someone else has another id, and is refused with 403. Names match `^[a-z0-9][a-z0-9+.-]+$`. A name published before owners were recorded belongs to the repository its records name, until its next publish records the owner.
 
 A new name must not be one Ubuntu has published: the Worker asks Launchpad once, when the name is first claimed. That keeps this repository from offering a newer `sudo` or `openssh-server`. The fleet also pins this source below Ubuntu's archive, so apt takes a package from it only when no Ubuntu source has one, or when a version is asked for explicitly.
 
