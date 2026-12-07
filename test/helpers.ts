@@ -25,13 +25,9 @@ export const ARM_VERSION = "0.1.1~ubuntu24.04";
 export const AMD_VERSION = "0.1.1~ubuntu26.04";
 export const REBOOT = "reboot-orchestrator-dpkg_0.1.1_amd64.deb";
 export const bundles: Record<string, unknown> = { [ARM]: armBundle, [AMD]: amdBundle };
-// The identity the fixture attestations were made with. They were signed by that release workflow itself, so the
-// publisher refuses them; tests accept them by naming that workflow, at its commit, as the signer.
+// The identity the fixture attestations were made with.
 export const RELEASE_IDENTITY = { repository: REPO, workflow: ".github/workflows/release.yml", ref: "refs/tags/v0.1.1" };
-export const FIXTURE_SIGNER = {
-  workflow: `${REPO}/.github/workflows/release.yml`,
-  digests: ["11ba65631350d22712cc4fc75019c0cbb0bbbc36"],
-};
+export { FIXTURE_SIGNER } from "./signer";
 
 export const testEnv = (): Env => ({
   BUCKET: (env as unknown as { BUCKET: R2Bucket }).BUCKET,

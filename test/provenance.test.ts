@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ProvenanceError, verifyProvenance } from "../src/provenance";
+import { ProvenanceError, SIGNER, verifyProvenance } from "../src/provenance";
 import { AMD, AMD_SHA, ARM, ARM_SHA, FIXTURE_SIGNER, RELEASE_IDENTITY, REPO, bundles } from "./helpers";
 
 const verify = (bundle: unknown, sha256: string, expect = RELEASE_IDENTITY, signer = FIXTURE_SIGNER) =>
@@ -14,7 +14,11 @@ describe("verifyProvenance", () => {
   it("refuses by default an attestation the producer's workflow signed itself", async () => {
     const p = verifyProvenance(bundles[ARM], ARM_SHA, RELEASE_IDENTITY);
     await expect(p).rejects.toBeInstanceOf(ProvenanceError);
-    await expect(p).rejects.toThrow(/attest/);
+    await expect(p).rejects.toThrow(/certificate identity error.*attest/);
+  });
+
+  it("lists signer commits as full lowercase SHAs, the form the certificate holds", () => {
+    for (const d of SIGNER.digests) expect(d).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it("rejects the signing workflow at a commit that is not listed", async () => {

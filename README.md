@@ -149,7 +149,7 @@ If the workflow fails, its log names the cause, and the release keeps its notes.
 
 The Worker accepts provenance signed by `.github/workflows/attest.yml` of this repository only. That workflow runs nothing from the producer: the build steps that make a `.deb` never hold the identity that signs its provenance, so a compromised build cannot forge it (SLSA Build L3). The certificate must also name the producer's workflow at the tag as the run's workflow, and a GitHub-hosted runner.
 
-The Worker trusts `attest.yml` at the commits in `SIGNER.digests` in `src/provenance.ts`, not at a tag: a `v*` tag can be created on any commit, while a commit gets into that list only through a reviewed pull request. After a release whose `attest.yml` producers should use, open a pull request that adds the release's commit, and merge it before producers move to that release: until it is deployed, their publishes fail with 422 `at a commit the publisher does not accept`. Remove a commit once no producer calls it.
+The Worker trusts `attest.yml` at the commits in `SIGNER.digests` in `src/provenance.ts`, not at a tag: a `v*` tag can be created on any commit, while a commit gets into that list only through a reviewed pull request. After a release whose `attest.yml` producers should use, open a pull request that adds the release's commit, and merge it before producers move to that release: until it is deployed, their publishes fail with 422 `at a commit the publisher does not accept`. Remove a commit only once no producer calls it and no release attested with it still needs to be published: removing it also refuses a retry of such a release, and releases are immutable.
 
 ## Sigstore trust root
 
