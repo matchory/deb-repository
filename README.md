@@ -16,7 +16,7 @@ The public key is published at `https://deb.matchory.net/matchory.asc`; save it 
 
 A release workflow must meet these requirements, after it has built the `.deb` files and published them as release assets:
 
-1. The repository is a public repository of the matchory organization, and publishes the package named after it (see [Package names](#package-names)). No registration is needed.
+1. The repository is a public repository of the matchory organization, and publishes packages named after it (see [Package names](#package-names)). No registration is needed.
 2. Its `v*` tags are protected: a tag ruleset limits who may create them and forbids moving or deleting them. The token's `ref_protected` claim must be `true`; without it, anyone with write access could tag an unreviewed commit whose workflow they changed, and publish from it.
 3. The `.deb` files carry authoritative control data. `Package` must be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A version ending in `~ubuntuNN.NN` (24.04 or 26.04) is a build for that release and goes to its suite only; any other version goes to all suites.
 4. Each `.deb` must be attested by this repository's `attest` reusable workflow, called from the repository's own release workflow at `refs/tags/<tag>`, on a GitHub-hosted runner: any run of that workflow at that tag counts. The Worker accepts only the versions of `attest.yml` whose SHA-256 `SIGNER` in `src/provenance.ts` lists; see [Trusted signer](#trusted-signer).
@@ -76,7 +76,7 @@ Success is `200` with `{"results": [{"name", "status": "created" | "unchanged"}]
 
 ## Package names
 
-A repository publishes one package: the one named after it, in lower case (`matchory/crawl-signer` publishes `crawl-signer`). No repository can take a name another project will publish under later; a prefix is not enough, or a repository named `crawl` could claim `crawl-signer` first.
+A repository publishes packages named after it, in lower case: the name itself (`matchory/crawl-signer` publishes `crawl-signer`) or the name and a `-` (`matchory/reboot-orchestrator` also publishes `reboot-orchestrator-docker`). The prefix form has one accepted risk: a repository whose name is the start of another project's package name (`crawl` for `crawl-signer`) could claim that name before the project's first publish. Once a name is published, its owner record holds it.
 
 The first publish also records the owner by repository id in `state/owners/<package>.json`. A repository deleted and created again under the same name by someone else has another id, and is refused with 403. Names match `^[a-z0-9][a-z0-9+.-]+$`. A name published before owners were recorded belongs to the repository its records name, until its next publish records the owner.
 
