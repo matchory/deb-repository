@@ -4,6 +4,10 @@ Changes to the `publish` action that producers use, in the [Keep a Changelog](ht
 
 ## [Unreleased]
 
+### Changed
+
+- A repository may also publish packages named after it with a suffix: `<name>-*`, besides `<name>`. A repository with several packages (a main package and its plugins) can publish them all.
+
 ## [2.0.0] - 2026-12-07
 
 ### Added

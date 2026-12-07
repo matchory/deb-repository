@@ -35,14 +35,14 @@ describe("claimPackage", () => {
 });
 
 describe("namedAfter", () => {
-  it("accepts the repository's own name, in lower case", () => {
+  it("accepts the repository's own name, or its name and a dash, in lower case", () => {
     expect(namedAfter("crawl-signer", "matchory/crawl-signer")).toBe(true);
     expect(namedAfter("tool", "matchory/Tool")).toBe(true);
+    expect(namedAfter("reboot-orchestrator-docker", "matchory/reboot-orchestrator")).toBe(true);
   });
 
-  it("refuses any other name, a longer one starting with the repository's included", () => {
-    expect(namedAfter("pam-entra-sudo", "matchory/pam")).toBe(false);
-    expect(namedAfter("reboot-orchestrator-docker", "matchory/reboot-orchestrator")).toBe(false);
+  it("refuses any other name, one merely starting with the repository's name included", () => {
+    expect(namedAfter("reboot-orchestratorx", "matchory/reboot-orchestrator")).toBe(false);
     expect(namedAfter("crawl", "matchory/crawl-signer")).toBe(false);
     expect(namedAfter("openssh-server", "matchory/crawl-signer")).toBe(false);
   });
