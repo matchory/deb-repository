@@ -143,6 +143,18 @@ This is sound because `attest.yml` runs no code from this repository and uses on
 
 A test fails until the current `attest.yml`'s hash is listed, so a pull request that changes the file adds its hash, and its merge deploys the Worker that trusts the new version before any release ships it. A release that leaves `attest.yml` unchanged needs no follow-up. Remove a hash only once no release attested with that version still needs to be published: removing it also refuses a retry of such a release, and releases are immutable.
 
+## Audit
+
+The `audit` workflow checks the published repository every day from outside the Worker, with `.github/audit.sh` and public data only:
+
+- `InRelease`, and `Release` with `Release.gpg`, of every suite must be validly signed by a subkey of the escrowed primary key `66D739800A0CCBEB13794E328CC95FC53745028A`, carry the same text, and not have expired.
+- Each `Packages` file must match the hash its `Release` names, and each package it lists must match its `SHA256`.
+- Each package must carry provenance the Worker would accept: `gh attestation verify` with `attest.yml` as the signer, the repository named after the package as the source, its version's tag as the ref, and a GitHub-hosted runner, with `attest.yml` in a version `SIGNER` lists.
+
+The suites, architectures and `SIGNER` come from `main`. A compromised Worker, signing subkey or bucket can put a package in front of apt, but it cannot make this audit pass. A failure opens the issue "deb.matchory.net audit failed", or comments on the open one; treat it as a possible compromise until the log explains it. Run the workflow by hand to check at once.
+
+`LEGACY` in `.github/audit.sh` lists, by digest, the packages published before the Worker required `attest.yml`; they are checked against their own repository's release workflow instead. Remove an entry once its version is yanked.
+
 ## Sigstore trust root
 
 `src/trusted_root.json` is a snapshot of Sigstore's public-good trust root (Fulcio certificate authorities, Rekor transparency logs, CT logs) that the Worker verifies attestations against. When Sigstore adds a log or a certificate authority that the snapshot lacks, every publish fails with 422 `attestation does not verify`, even for correct attestations. Refresh it and deploy:
