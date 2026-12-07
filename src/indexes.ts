@@ -3,7 +3,7 @@ import { sha256Hex } from "./bytes";
 import { ARCHS, type Arch, type Suite } from "./deb";
 import type { Env } from "./env";
 import { signRelease } from "./sign";
-import { listRecords, type PackageRecord } from "./store";
+import { IMMUTABLE, MUTABLE, listRecords, type PackageRecord } from "./store";
 import { compareVersions } from "./version";
 
 const MAX_ATTEMPTS = 5;
@@ -86,10 +86,13 @@ async function attemptSuite(
   }
 
   // Only pruneByHash deletes these: clients holding an older Release still fetch its digests.
-  for (const f of files) await env.BUCKET.put(byHashKey(suite, f.path, await sha256Hex(f.bytes)), f.bytes);
+  for (const f of files) {
+    await env.BUCKET.put(byHashKey(suite, f.path, await sha256Hex(f.bytes)), f.bytes, { httpMetadata: IMMUTABLE });
+  }
 
   const inRelease = await signRelease(await buildRelease(suite, files, now()), env.SIGNING_KEY);
   const written = await env.BUCKET.put(`${dists}/InRelease`, inRelease, {
+    httpMetadata: MUTABLE,
     onlyIf: previous ? { etagMatches: previous.etag } : { etagDoesNotMatch: "*" },
   });
   return written !== null;
@@ -104,10 +107,10 @@ export async function syncPlainFiles(env: Env, suite: Suite): Promise<void> {
     if (!live) throw new Error(`${suite} has no InRelease`);
     const clear = await openpgp.readCleartextMessage({ cleartextMessage: await live.text() });
     const release = clear.getText();
-    await env.BUCKET.put(`${dists}/Release`, release);
+    await env.BUCKET.put(`${dists}/Release`, release, { httpMetadata: MUTABLE });
     // openpgp.js sets `signature` at runtime but its typings omit it.
     const signature = (clear as unknown as { signature: openpgp.Signature }).signature.armor();
-    await env.BUCKET.put(`${dists}/Release.gpg`, signature);
+    await env.BUCKET.put(`${dists}/Release.gpg`, signature, { httpMetadata: MUTABLE });
     for (const [, hex, size, path] of release.matchAll(INDEX_LINE)) {
       const byHash = await env.BUCKET.get(byHashKey(suite, path, hex));
       if (!byHash) throw new Error(`by-hash object for ${path} is missing`);
@@ -115,7 +118,7 @@ export async function syncPlainFiles(env: Env, suite: Suite): Promise<void> {
       if (bytes.length !== Number(size) || (await sha256Hex(bytes)) !== hex) {
         throw new Error(`by-hash object for ${path} does not match the InRelease`);
       }
-      await env.BUCKET.put(`${dists}/${path}`, bytes);
+      await env.BUCKET.put(`${dists}/${path}`, bytes, { httpMetadata: MUTABLE });
     }
     const now = await env.BUCKET.head(`${dists}/InRelease`);
     if (now?.etag === live.etag) return;
