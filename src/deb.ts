@@ -3,7 +3,7 @@ import type { PackageKind } from "./allowlist";
 import { concat } from "./bytes";
 
 // The Ubuntu releases the repository serves, by version: a per-release package names one in its Version.
-const SUITE_FOR_RELEASE = { "22.04": "jammy", "24.04": "noble", "26.04": "resolute" } as const;
+const SUITE_FOR_RELEASE = { "24.04": "noble", "26.04": "resolute" } as const;
 export type Suite = (typeof SUITE_FOR_RELEASE)[keyof typeof SUITE_FOR_RELEASE];
 export const SUITES: readonly Suite[] = Object.values(SUITE_FOR_RELEASE);
 

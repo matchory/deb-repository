@@ -64,7 +64,7 @@ describe("signatures as apt checks them", () => {
     await rebuild({ BUCKET: bucket, SIGNING_KEY: inject("testKeySecretSubkey") }, ["noble"]);
     writeFileSync(join(dir, "Release.gpg"), objects.get("dists/noble/Release.gpg")!.bytes);
     const release = new TextDecoder().decode(objects.get("dists/noble/Release")!.bytes);
-    writeFileSync(join(dir, "Release"), release.replace("Suite: noble", "Suite: jammy"));
+    writeFileSync(join(dir, "Release"), release.replace("Suite: noble", "Suite: resolute"));
     expect(() => gpgv("Release.gpg", "Release")).toThrow();
   });
 });

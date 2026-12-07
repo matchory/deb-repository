@@ -153,7 +153,6 @@ describe("suitesFor", () => {
   const control = (version: string): Control => ({ fields: [], package: "demo", version, architecture: "amd64" });
 
   it("maps per-release versions to their suite", () => {
-    expect(suitesFor(control("0.1.1~ubuntu22.04"), "per-release")).toEqual(["jammy"]);
     expect(suitesFor(control("0.1.1~ubuntu24.04"), "per-release")).toEqual(["noble"]);
     expect(suitesFor(control("0.1.1~ubuntu26.04"), "per-release")).toEqual(["resolute"]);
   });
@@ -166,6 +165,7 @@ describe("suitesFor", () => {
   it("throws DebFormatError for bad per-release versions", () => {
     expect(() => suitesFor(control("0.1.1"), "per-release")).toThrow(DebFormatError);
     expect(() => suitesFor(control("0.1.1~ubuntu20.04"), "per-release")).toThrow(DebFormatError);
+    expect(() => suitesFor(control("0.1.1~ubuntu22.04"), "per-release")).toThrow(DebFormatError);
   });
 
   it("refuses several ubuntu suffixes", () => {
@@ -173,6 +173,6 @@ describe("suitesFor", () => {
   });
 
   it("puts any-release packages in all suites", () => {
-    expect(suitesFor(control("0.1.1"), "any-release")).toEqual(["jammy", "noble", "resolute"]);
+    expect(suitesFor(control("0.1.1"), "any-release")).toEqual(["noble", "resolute"]);
   });
 });

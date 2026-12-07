@@ -42,7 +42,7 @@ describe("buildPackages", () => {
     const a2 = (await rec("alpha", "2.0")).r;
     const a1 = (await rec("alpha", "1.0")).r;
     const yanked = (await rec("gone", "1.0", { yanked: true })).r;
-    const other = (await rec("jammyonly", "1.0", { suites: ["jammy"] })).r;
+    const other = (await rec("resoluteonly", "1.0", { suites: ["resolute"] })).r;
     const arm = (await rec("armpkg", "1.0", { architecture: "arm64" })).r;
     const out = buildPackages([b, a2, a1, yanked, other, arm], "noble", "amd64");
     expect(out).toBe(
@@ -111,7 +111,7 @@ describe("rebuild", () => {
     expect(noble).not.toContain("ghost");
     expect(noble).not.toContain("tool");
     expect(await text("dists/resolute/main/binary-amd64/Packages")).toContain("Package: tool");
-    expect(await text("dists/jammy/main/binary-amd64/Packages")).toBe("");
+    expect(await text("dists/noble/main/binary-arm64/Packages")).toBe("");
     expect(good.filename).toBeTruthy();
 
     const publicKey = await openpgp.readKey({ armoredKey: inject("testKeyPublic") });
@@ -241,16 +241,16 @@ describe("rebuild", () => {
     await publish("one", "1.0");
     let raced = false;
     const { puts, env: renv } = recording(async (key) => {
-      // While jammy is being written, after the shared listing, a racer publishes to noble and rebuilds it.
-      if (raced || !key.startsWith("dists/jammy/") || !key.includes("/by-hash/")) return;
+      // While resolute is being written, after the shared listing, a racer publishes to noble and rebuilds it.
+      if (raced || !key.startsWith("dists/resolute/") || !key.includes("/by-hash/")) return;
       raced = true;
       await publish("two", "1.0");
       await rebuild(e, ["noble"]);
     });
-    await rebuild(renv, ["jammy", "noble"]);
+    await rebuild(renv, ["resolute", "noble"]);
 
     expect(await livePackages("noble")).toContain("Package: two");
-    expect(puts.filter((k) => k === "dists/jammy/InRelease")).toHaveLength(1);
+    expect(puts.filter((k) => k === "dists/resolute/InRelease")).toHaveLength(1);
     expect(puts.filter((k) => k === "dists/noble/InRelease")).toHaveLength(2);
     expect(await releaseGpgVerifies("noble")).toBe(true);
   });

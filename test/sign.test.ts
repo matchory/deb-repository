@@ -37,7 +37,7 @@ describe("signRelease", () => {
     const inRelease = await signRelease(release, inject("testKeySecretSubkey"));
     const clear = await openpgp.readCleartextMessage({ cleartextMessage: inRelease });
     expect(await verifies(await openpgp.createMessage({ text: release + "Valid-Until: x\n" }), signatureOf(clear))).toBe(false);
-    const tampered = await openpgp.readCleartextMessage({ cleartextMessage: inRelease.replace("noble", "jammy") });
+    const tampered = await openpgp.readCleartextMessage({ cleartextMessage: inRelease.replace("noble", "resolute") });
     expect(await verifies(tampered)).toBe(false);
   });
 });
