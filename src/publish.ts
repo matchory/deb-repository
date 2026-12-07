@@ -5,7 +5,7 @@ import type { Env } from "./env";
 import { HttpError, isObject, type Deps, type LogFields } from "./http";
 import { rebuild } from "./indexes";
 import { claimPackage } from "./owners";
-import { ProvenanceError, verifyProvenance } from "./provenance";
+import { ProvenanceError, SignerUnavailableError, verifyProvenance } from "./provenance";
 import { ConflictError, getRecord, poolKey, putPackage, type PackageRecord } from "./store";
 import { compareVersions, upstreamVersion } from "./version";
 
@@ -95,13 +95,15 @@ async function verifyAsset(
   const sha256 = await sha256Hex(body);
   log.sha256 = sha256;
   try {
-    await verifyProvenance(asset.bundle, sha256, {
-      repository: grant.repository,
-      workflow: grant.workflow,
-      ref: `refs/tags/${grant.tag}`,
-    });
+    await verifyProvenance(
+      asset.bundle,
+      sha256,
+      { repository: grant.repository, workflow: grant.workflow, ref: `refs/tags/${grant.tag}` },
+      deps,
+    );
   } catch (e) {
     if (e instanceof ProvenanceError) throw new HttpError(422, `${asset.name}: ${e.message}`);
+    if (e instanceof SignerUnavailableError) throw new HttpError(502, `${asset.name}: ${e.message}`);
     throw e;
   }
   let control: Control;

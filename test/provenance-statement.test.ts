@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ProvenanceError, verifyProvenance } from "../src/provenance";
-import { ARM, ARM_SHA, FIXTURE_SIGNER, RELEASE_IDENTITY, bundles } from "./helpers";
+import { ARM, ARM_SHA, FIXTURE_SIGNER, RELEASE_IDENTITY, bundles, signerFetch } from "./helpers";
 
 const policies: unknown[] = vi.hoisted(() => []);
 
@@ -31,24 +31,24 @@ function withStatement(edit: (s: Record<string, unknown>) => void) {
 
 describe("verifyProvenance statement checks", () => {
   it("accepts the unmodified statement", async () => {
-    await expect(verifyProvenance(withStatement(() => {}), ARM_SHA, RELEASE_IDENTITY, FIXTURE_SIGNER)).resolves.toBeUndefined();
+    await expect(verifyProvenance(withStatement(() => {}), ARM_SHA, RELEASE_IDENTITY, { fetch: signerFetch() }, FIXTURE_SIGNER)).resolves.toBeUndefined();
   });
 
   it("requires SLSA provenance v1", async () => {
     const b = withStatement((s) => (s.predicateType = "https://slsa.dev/provenance/v0.2"));
-    await expect(verifyProvenance(b, ARM_SHA, RELEASE_IDENTITY, FIXTURE_SIGNER)).rejects.toThrow(ProvenanceError);
-    await expect(verifyProvenance(b, ARM_SHA, RELEASE_IDENTITY, FIXTURE_SIGNER)).rejects.toThrow(/SLSA/);
+    await expect(verifyProvenance(b, ARM_SHA, RELEASE_IDENTITY, { fetch: signerFetch() }, FIXTURE_SIGNER)).rejects.toThrow(ProvenanceError);
+    await expect(verifyProvenance(b, ARM_SHA, RELEASE_IDENTITY, { fetch: signerFetch() }, FIXTURE_SIGNER)).rejects.toThrow(/SLSA/);
   });
 
   it("requires an in-toto statement", async () => {
     const b = withStatement((s) => (s._type = "https://example.invalid/other"));
-    await expect(verifyProvenance(b, ARM_SHA, RELEASE_IDENTITY, FIXTURE_SIGNER)).rejects.toThrow(/in-toto/);
+    await expect(verifyProvenance(b, ARM_SHA, RELEASE_IDENTITY, { fetch: signerFetch() }, FIXTURE_SIGNER)).rejects.toThrow(/in-toto/);
   });
 
   it("pins Build Config URI, Source Repository URI and Runner Environment as exact DER UTF8String values", async () => {
     policies.length = 0;
     const other = { repository: "acme/tool", workflow: ".github/workflows/release.yml", ref: "refs/tags/v1.0.0" };
-    await verifyProvenance(withStatement(() => {}), ARM_SHA, other, FIXTURE_SIGNER).catch(() => {});
+    await verifyProvenance(withStatement(() => {}), ARM_SHA, other, { fetch: signerFetch() }, FIXTURE_SIGNER).catch(() => {});
     const oids = (policies[0] as { oids: { oid: { id: number[] }; value: Uint8Array }[] }).oids;
     const der = (s: string) => [0x0c, s.length, ...new TextEncoder().encode(s)];
     expect(oids.map((o) => ({ oid: o.oid.id.join("."), value: [...o.value] }))).toEqual([

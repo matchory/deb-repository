@@ -24,7 +24,7 @@ import {
 vi.mock("../src/provenance", async (original) => {
   const real = await original<typeof import("../src/provenance")>();
   const { FIXTURE_SIGNER } = await import("./signer");
-  return { ...real, verifyProvenance: (...a: Parameters<typeof real.verifyProvenance>) => real.verifyProvenance(a[0], a[1], a[2], FIXTURE_SIGNER) };
+  return { ...real, verifyProvenance: (...a: Parameters<typeof real.verifyProvenance>) => real.verifyProvenance(a[0], a[1], a[2], a[3], FIXTURE_SIGNER) };
 });
 
 async function publishArm(): Promise<Response> {

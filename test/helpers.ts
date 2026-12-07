@@ -9,6 +9,7 @@ import { ORGANIZATION_ID } from "../src/authorize";
 import { AUDIENCE, ISSUER } from "../src/oidc";
 import { poolKey, type PackageRecord } from "../src/store";
 import { handle } from "../src/worker";
+import { signerFetch } from "./signer";
 import armBundle from "./fixtures/pam-entra-sudo_0.1.1.ubuntu24.04_arm64.deb.sigstore.json";
 import amdBundle from "./fixtures/pam-entra-sudo_0.1.1.ubuntu26.04_amd64.deb.sigstore.json";
 
@@ -28,7 +29,7 @@ export const REBOOT = "reboot-orchestrator-dpkg_0.1.1_amd64.deb";
 export const bundles: Record<string, unknown> = { [ARM]: armBundle, [AMD]: amdBundle };
 // The identity the fixture attestations were made with.
 export const RELEASE_IDENTITY = { repository: REPO, workflow: ".github/workflows/release.yml", ref: "refs/tags/v0.1.1" };
-export { FIXTURE_SIGNER } from "./signer";
+export { FIXTURE_SIGNER, FIXTURE_SIGNER_FILE, FIXTURE_SIGNER_URL, signerFetch } from "./signer";
 
 export const testEnv = (): Env => ({
   BUCKET: (env as unknown as { BUCKET: R2Bucket }).BUCKET,
@@ -178,7 +179,7 @@ export const mint = (claims: Record<string, unknown>) =>
 export function stubFetch(
   tag: string,
   files: Record<string, Uint8Array>,
-  opts: { ubuntu?: string[]; launchpadStatus?: number; repository?: string } = {},
+  opts: { ubuntu?: string[]; launchpadStatus?: number; repository?: string; signerStatus?: number } = {},
 ) {
   const calls: string[] = [];
   const lookups: string[] = [];
@@ -190,6 +191,7 @@ export function stubFetch(
       if (opts.launchpadStatus) return new Response("unavailable", { status: opts.launchpadStatus });
       return Response.json({ total_size: 0, entries: (opts.ubuntu ?? []).includes(name) ? [{ binary_package_name: name }] : [] });
     }
+    if (url.startsWith("https://raw.githubusercontent.com/")) return signerFetch(opts.signerStatus)(url);
     calls.push(url);
     const prefix = `https://github.com/${opts.repository ?? REPO}/releases/download/${tag}/`;
     if (!url.startsWith(prefix)) throw new Error(`unexpected fetch ${url}`);
