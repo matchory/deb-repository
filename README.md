@@ -36,7 +36,7 @@ steps:
       subject-path: dist/*.deb
 ```
 
-Publish job, after the release exists:
+Publish job, after the release exists. The `publish` action of this repository sends every `.deb` of the release with its attestation; pin it to a commit SHA:
 
 ```yaml
 publish-deb:
@@ -48,36 +48,10 @@ publish-deb:
     id-token: write      # OIDC token for the publisher
     attestations: read   # fetch the attestations
   steps:
-    - name: Publish to the apt repository
-      env:
-        GH_TOKEN: ${{ github.token }}
-        TAG: ${{ github.ref_name }}
-      run: |
-        set -euo pipefail
-        mkdir debs assets
-        gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir debs
-
-        for deb in debs/*.deb; do
-          name=$(basename "$deb")
-          digest=$(sha256sum "$deb" | cut -d' ' -f1)
-          gh api "repos/$GITHUB_REPOSITORY/attestations/sha256:$digest" \
-            | jq -e --arg name "$name" \
-                'first(.attestations[] | select(.bundle.verificationMaterial.tlogEntries | length > 0) | .bundle)
-                 | {name: $name, bundle: .}' > "assets/$name.json"
-        done
-        jq -s --arg tag "$TAG" '{tag: $tag, assets: .}' assets/*.json > body.json
-
-        token=$(curl --fail-with-body --silent --show-error \
-          -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=deb.matchory.net" | jq -er .value)
-        echo "::add-mask::$token"
-
-        curl --fail-with-body --silent --show-error \
-          -X POST https://publish.deb.matchory.net/v1/publish \
-          -H "Authorization: Bearer $token" \
-          -H "Content-Type: application/json" \
-          --data-binary @body.json
+    - uses: matchory/deb-repository/publish@<sha>
 ```
+
+The action runs as a step of this job, so the token still names the allowlisted workflow. It fails the job on any non-200 answer and prints the publisher's error; its `results` output holds the results array. `publish/action.yml` shows the requests it makes, if a producer needs to make them another way.
 
 Request body: `{"tag": "v1.2.3", "assets": [{"name": "<file>.deb", "bundle": <Sigstore bundle>}]}`. 1 to 32 assets, names matching `[A-Za-z0-9._+~-]+.deb`, `tag` equal to the tag in the token. Each `.deb` may be up to 32 MiB, all together 48 MiB, and the request body up to 4 MiB. The Worker rejects the whole request if any asset fails; nothing is written then, except when a concurrent publish of the same version wins the race (409): the assets before it stay published. The same version and architecture can be published again only with the same digest (reported as `unchanged`), so a retry is safe.
 
@@ -138,9 +112,17 @@ Admin endpoints answer 400 for a bad body (including a package name, version or 
 
 The repository is signed with an ed25519 key. The primary key is kept offline. A signing subkey is stored as the Worker secret `SIGNING_KEY`, so a compromised Worker exposes the subkey only. Clients trust the primary key, which `matchory.asc` carries along with its current subkeys.
 
-Each `Release` is valid for one day (`Valid-Until`), and a cron trigger rebuilds and re-signs every suite hourly, so a frozen or replayed index goes stale within a day. If the Worker stops re-signing for a day, apt refuses this repository until it signs again; an admin rebuild does that at once.
+Each `Release` is valid for one day (`Valid-Until`), and a cron trigger rebuilds and re-signs every suite hourly, so a frozen or replayed index goes stale within a day. If the Worker stops re-signing for a day, apt refuses this repository until it signs again; an admin rebuild does that at once. Before re-signing, the same cron deletes `by-hash` index files that no `Release` of the last two days names.
 
 Rotating the subkey: create a new signing subkey from the offline primary, export the new public key and replace `matchory.asc` with it, then `npx wrangler secret put SIGNING_KEY` with the new subkey. Clients need no change. Rotating the primary key means a new key file that every client has to install.
+
+## Ubuntu releases
+
+The suites are the entries of `SUITE_FOR_RELEASE` in `src/deb.ts`.
+
+Adding a release (for example `"28.04": "<codename>"`): add the entry, update the codenames under [Using the repository](#using-the-repository), and deploy. The next hourly run, or an admin `rebuild`, writes empty signed indexes for the new suite, so `apt-get update` works there before any package is published. Producers then ship `~ubuntu28.04` builds of their `per-release` packages. An `any-release` package reaches the new suite with its next version only: a record keeps the suites it was first published to, and publishing the same version again changes nothing.
+
+Retiring a release: do not just remove its entry. Every stored record that names the suite would then fail to load, and every rebuild and publish would fail with it. Retiring needs a code change that keeps such records valid while no longer building the suite. Remove the `apt` source from the fleet first: once the Worker stops re-signing a suite, apt refuses it a day later.
 
 ## Sigstore trust root
 
@@ -151,6 +133,8 @@ gh attestation trusted-root | head -n 1 | jq . > src/trusted_root.json
 ```
 
 `gh` fetches the root through Sigstore's TUF repository, which verifies it; the first line of its output is the public-good root (the second is GitHub's own, which these attestations do not use). Review the diff, run the tests, and open a pull request.
+
+The `trusted-root` workflow does this every Monday and opens a signed pull request (`chore/trusted-root`) when the root has changed; run it by hand to check at once.
 
 ## Development
 

@@ -10,6 +10,12 @@ const MAX_ATTEMPTS = 5;
 // apt refuses a Release past its Valid-Until, so a frozen or replayed index goes stale within a day. The hourly cron
 // re-signs every suite, which leaves the rest of the day as slack for missed runs.
 const VALIDITY_MS = 24 * 60 * 60 * 1000;
+// Every run re-puts the by-hash files the new InRelease names, refreshing their upload time. A Release that names a file
+// was therefore signed at most moments after the file's last upload, so one not uploaded for two validity periods is
+// named only by Releases apt already refuses.
+const PRUNE_AFTER_MS = 2 * VALIDITY_MS;
+// An index file line in a Release's SHA256 list.
+const INDEX_LINE = /^ ([0-9a-f]{64}) (\d+) (main\/binary-[^/]+\/Packages(?:\.gz)?)$/gm;
 // Checksums and location come from the stored record, never from the uploaded control file.
 const DERIVED = new Set(["filename", "size", "md5sum", "sha1", "sha256", "sha512"]);
 
@@ -54,6 +60,9 @@ export async function buildRelease(
   );
 }
 
+const byHashKey = (suite: Suite, path: string, hex: string) =>
+  `dists/${suite}/${path.replace(/[^/]+$/, "")}by-hash/SHA256/${hex}`;
+
 async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
   const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
@@ -76,10 +85,8 @@ async function attemptSuite(
     files.push({ path: `main/binary-${arch}/Packages.gz`, bytes: await gzip(packages) });
   }
 
-  // Never deleted: clients holding an older Release still fetch its digests.
-  for (const f of files) {
-    await env.BUCKET.put(`${dists}/${f.path.replace(/[^/]+$/, "")}by-hash/SHA256/${await sha256Hex(f.bytes)}`, f.bytes);
-  }
+  // Only pruneByHash deletes these: clients holding an older Release still fetch its digests.
+  for (const f of files) await env.BUCKET.put(byHashKey(suite, f.path, await sha256Hex(f.bytes)), f.bytes);
 
   const inRelease = await signRelease(await buildRelease(suite, files, now()), env.SIGNING_KEY);
   const written = await env.BUCKET.put(`${dists}/InRelease`, inRelease, {
@@ -101,9 +108,8 @@ export async function syncPlainFiles(env: Env, suite: Suite): Promise<void> {
     // openpgp.js sets `signature` at runtime but its typings omit it.
     const signature = (clear as unknown as { signature: openpgp.Signature }).signature.armor();
     await env.BUCKET.put(`${dists}/Release.gpg`, signature);
-    for (const m of release.matchAll(/^ ([0-9a-f]{64}) (\d+) (main\/binary-[^/]+\/Packages(?:\.gz)?)$/gm)) {
-      const [, hex, size, path] = m;
-      const byHash = await env.BUCKET.get(`${dists}/${path.replace(/[^/]+$/, "")}by-hash/SHA256/${hex}`);
+    for (const [, hex, size, path] of release.matchAll(INDEX_LINE)) {
+      const byHash = await env.BUCKET.get(byHashKey(suite, path, hex));
       if (!byHash) throw new Error(`by-hash object for ${path} is missing`);
       const bytes = new Uint8Array(await byHash.arrayBuffer());
       if (bytes.length !== Number(size) || (await sha256Hex(bytes)) !== hex) {
@@ -132,4 +138,25 @@ export async function rebuild(env: Env, suites: readonly Suite[], now: () => Dat
   }
   if (pending.length > 0) throw new Error(`could not publish ${pending.join(", ")}: too many concurrent rebuilds`);
   for (const suite of suites) await syncPlainFiles(env, suite);
+}
+
+// Deletes by-hash files that only expired Releases name; those the live InRelease names are kept regardless. Not atomic:
+// a publish that brings back an old file while this runs can lose it, so run a rebuild of the same suites right after.
+export async function pruneByHash(env: Env, suites: readonly Suite[], now: () => Date = () => new Date()): Promise<void> {
+  const cutoff = now().getTime() - PRUNE_AFTER_MS;
+  for (const suite of suites) {
+    const live = await env.BUCKET.get(`dists/${suite}/InRelease`);
+    if (!live) continue;
+    const release = (await openpgp.readCleartextMessage({ cleartextMessage: await live.text() })).getText();
+    const named = new Set([...release.matchAll(INDEX_LINE)].map(([, hex, , path]) => byHashKey(suite, path, hex)));
+    let cursor: string | undefined;
+    do {
+      const page = await env.BUCKET.list({ prefix: `dists/${suite}/main/`, cursor });
+      const stale = page.objects
+        .filter((o) => o.key.includes("/by-hash/SHA256/") && !named.has(o.key) && o.uploaded.getTime() < cutoff)
+        .map((o) => o.key);
+      if (stale.length > 0) await env.BUCKET.delete(stale);
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+  }
 }

@@ -2,7 +2,7 @@ import * as openpgp from "openpgp";
 import { beforeEach, describe, expect, inject, it } from "vitest";
 import { sha256Hex } from "../src/bytes";
 import { ARCHS, SUITES } from "../src/deb";
-import { buildPackages, buildRelease, rebuild, syncPlainFiles } from "../src/indexes";
+import { buildPackages, buildRelease, pruneByHash, rebuild, syncPlainFiles } from "../src/indexes";
 import { putPackage, setYanked, type PackageRecord } from "../src/store";
 import { clearBucket, record, testEnv, text, wrapBucket } from "./helpers";
 
@@ -253,5 +253,41 @@ describe("rebuild", () => {
     expect(puts.filter((k) => k === "dists/resolute/InRelease")).toHaveLength(1);
     expect(puts.filter((k) => k === "dists/noble/InRelease")).toHaveLength(2);
     expect(await releaseGpgVerifies("noble")).toBe(true);
+  });
+});
+
+describe("pruneByHash", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const STRAY = `dists/noble/main/binary-amd64/by-hash/SHA256/${"0".repeat(64)}`;
+  const byHashKeys = async (suite: string) =>
+    (await e.BUCKET.list({ prefix: `dists/${suite}/` })).objects.map((o) => o.key).filter((k) => k.includes("/by-hash/"));
+
+  beforeEach(async () => {
+    await publish("one", "1.0");
+    await rebuild(e, SUITES);
+    await e.BUCKET.put(STRAY, "Package: old\n");
+  });
+
+  it("keeps a by-hash file younger than two days, which a still-valid Release may name", async () => {
+    await pruneByHash(e, SUITES, () => new Date(Date.now() + 2 * DAY - 60_000));
+    expect(await e.BUCKET.head(STRAY)).not.toBeNull();
+  });
+
+  it("deletes an unreferenced by-hash file older than two days", async () => {
+    await pruneByHash(e, SUITES, () => new Date(Date.now() + 2 * DAY + 60_000));
+    expect(await e.BUCKET.head(STRAY)).toBeNull();
+  });
+
+  it("never deletes what the live InRelease names, or anything outside by-hash, however old", async () => {
+    const before = (await e.BUCKET.list()).objects.map((o) => o.key).filter((k) => k !== STRAY);
+    await pruneByHash(e, SUITES, () => new Date(Date.now() + 30 * DAY));
+    expect((await e.BUCKET.list()).objects.map((o) => o.key)).toEqual(before);
+    for (const s of SUITES) expect(await byHashKeys(s)).toHaveLength(2 * ARCHS.length);
+  });
+
+  it("leaves a suite without an InRelease alone", async () => {
+    await e.BUCKET.delete("dists/noble/InRelease");
+    await pruneByHash(e, SUITES, () => new Date(Date.now() + 30 * DAY));
+    expect(await e.BUCKET.head(STRAY)).not.toBeNull();
   });
 });

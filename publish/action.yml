@@ -1,0 +1,64 @@
+# Publishes a release's .deb files to deb.matchory.net: matchory/deb-repository/publish
+#
+# Runs as steps of the caller's job, so the OIDC token names the caller's own workflow, which the allowlist checks.
+# The job needs `contents: read`, `id-token: write` and `attestations: read`, and must run in the allowlisted
+# workflow file on a tag push, after the release is published. See the README for the requirements on the packages.
+#
+#   - uses: matchory/deb-repository/publish@<sha>
+name: Publish to deb.matchory.net
+description: Send a release's attested .deb assets to the deb.matchory.net publisher
+
+inputs:
+  tag:
+    description: Release tag; defaults to the tag the workflow runs for
+    default: ${{ github.ref_name }}
+  github-token:
+    description: Token that can read the release assets and their attestations
+    default: ${{ github.token }}
+
+outputs:
+  results:
+    description: The publisher's results array, e.g. [{"name":"x_1.0_amd64.deb","status":"created"}]
+    value: ${{ steps.publish.outputs.results }}
+
+runs:
+  using: composite
+  steps:
+    - id: publish
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        set -euo pipefail
+        work=$(mktemp -d)
+        mkdir "$work/debs" "$work/assets"
+        gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir "$work/debs"
+
+        for deb in "$work"/debs/*.deb; do
+          name=$(basename "$deb")
+          digest=$(sha256sum "$deb" | cut -d' ' -f1)
+          # The public-good attestation: the one with transparency log entries.
+          gh api "repos/$GITHUB_REPOSITORY/attestations/sha256:$digest" \
+            | jq -e --arg name "$name" \
+                'first(.attestations[] | select(.bundle.verificationMaterial.tlogEntries | length > 0) | .bundle)
+                 | {name: $name, bundle: .}' > "$work/assets/$name.json"
+        done
+        jq -s --arg tag "$TAG" '{tag: $tag, assets: .}' "$work"/assets/*.json > "$work/body.json"
+
+        token=$(curl --fail-with-body --silent --show-error \
+          -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=deb.matchory.net" | jq -er .value)
+        echo "::add-mask::$token"
+
+        if ! curl --fail-with-body --silent --show-error \
+          -X POST https://publish.deb.matchory.net/v1/publish \
+          -H "Authorization: Bearer $token" \
+          -H "Content-Type: application/json" \
+          --data-binary @"$work/body.json" > "$work/response.json"; then
+          # The publisher's {"error": ...}; the README lists which statuses are worth a retry.
+          cat "$work/response.json" >&2
+          exit 1
+        fi
+        jq . "$work/response.json"
+        echo "results=$(jq -c .results "$work/response.json")" >> "$GITHUB_OUTPUT"
