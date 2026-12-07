@@ -1,11 +1,13 @@
 import { Decompress } from "fzstd";
-import type { PackageKind } from "./allowlist";
 import { concat } from "./bytes";
 
 // The Ubuntu releases the repository serves, by version: a per-release package names one in its Version.
 const SUITE_FOR_RELEASE = { "24.04": "noble", "26.04": "resolute" } as const;
 export type Suite = (typeof SUITE_FOR_RELEASE)[keyof typeof SUITE_FOR_RELEASE];
 export const SUITES: readonly Suite[] = Object.values(SUITE_FOR_RELEASE);
+export const RELEASE_FOR_SUITE = Object.fromEntries(
+  Object.entries(SUITE_FOR_RELEASE).map(([release, suite]) => [suite, release]),
+) as Record<Suite, string>;
 
 export const ARCHS = ["amd64", "arm64"] as const;
 export type Arch = (typeof ARCHS)[number];
@@ -198,13 +200,13 @@ export async function readControl(deb: Uint8Array): Promise<Control> {
   return { fields, package: pkg, version, architecture };
 }
 
-export function suitesFor(control: Control, kind: PackageKind): Suite[] {
-  if (kind === "any-release") return [...SUITES];
-  if ((control.version.match(/~ubuntu\d+\.\d+/g) ?? []).length > 1) {
-    throw new DebFormatError(`version ${control.version} has several ~ubuntuNN.NN suffixes`);
-  }
+// A version ending in ~ubuntuNN.NN was built for that release and goes to its suite only; any other goes to every suite.
+export function suitesFor(control: Control): Suite[] {
+  const suffixes = control.version.match(/~ubuntu\d+\.\d+/g) ?? [];
+  if (suffixes.length > 1) throw new DebFormatError(`version ${control.version} has several ~ubuntuNN.NN suffixes`);
+  if (suffixes.length === 0) return [...SUITES];
   const release = /~ubuntu(\d+\.\d+)$/.exec(control.version)?.[1];
-  if (!release) throw new DebFormatError(`version ${control.version} has no ~ubuntuNN.NN suffix`);
+  if (!release) throw new DebFormatError(`version ${control.version} has ~ubuntuNN.NN before its end`);
   const suite = Object.hasOwn(SUITE_FOR_RELEASE, release)
     ? SUITE_FOR_RELEASE[release as keyof typeof SUITE_FOR_RELEASE]
     : undefined;

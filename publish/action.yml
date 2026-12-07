@@ -1,8 +1,8 @@
 # Publishes a release's .deb files to deb.matchory.net: matchory/deb-repository/publish
 #
-# Runs as steps of the caller's job, so the OIDC token names the caller's own workflow, which the allowlist checks.
-# The job needs `contents: read`, `id-token: write` and `attestations: read`, and must run in the allowlisted
-# workflow file on a tag push, after the release is published. See the README for the requirements on the packages.
+# Runs as steps of the caller's job, so the OIDC token names the caller's own workflow, which the publisher checks.
+# The job needs `contents: read`, `id-token: write` and `attestations: read`, and must run in the workflow file that
+# attests the packages, on a tag push, after the release is published. See the README for the requirements on the packages.
 #
 #   - uses: matchory/deb-repository/publish@<sha> # vX.Y.Z
 #     with:

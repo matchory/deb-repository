@@ -1,9 +1,10 @@
-import type { Grant, PackageKind } from "./allowlist";
+import type { Grant } from "./authorize";
 import { sha256Hex } from "./bytes";
 import { DebFormatError, readControl, suitesFor, type Control, type Suite } from "./deb";
 import type { Env } from "./env";
 import { HttpError, isObject, type Deps, type LogFields } from "./http";
 import { rebuild } from "./indexes";
+import { claimPackage } from "./owners";
 import { ProvenanceError, verifyProvenance } from "./provenance";
 import { ConflictError, getRecord, poolKey, putPackage, type PackageRecord } from "./store";
 import { compareVersions, upstreamVersion } from "./version";
@@ -17,10 +18,6 @@ const MAX_ASSETS = 32;
 const MAX_DEB_BYTES = 32 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 48 * 1024 * 1024;
 const ASSET_NAME = /^[A-Za-z0-9._+~-]+\.deb$/;
-
-// Own properties only: "constructor" is a valid package name.
-const kindOf = (grant: Producer, pkg: string): PackageKind | undefined =>
-  Object.hasOwn(grant.packages, pkg) ? grant.packages[pkg] : undefined;
 
 function parseBody(raw: unknown): { tag: string; assets: Asset[] } {
   if (!isObject(raw) || typeof raw.tag !== "string" || !Array.isArray(raw.assets)) {
@@ -111,12 +108,10 @@ async function verifyAsset(
   let suites: Suite[];
   try {
     control = await readControl(body);
-    const kind = kindOf(grant, control.package);
-    if (!kind) throw new HttpError(403, `${asset.name}: package ${control.package} is not granted`);
     if (upstreamVersion(control.version) !== grant.tag.slice(1)) {
       throw new HttpError(422, `${asset.name}: version ${control.version} does not match tag ${grant.tag}`);
     }
-    suites = suitesFor(control, kind);
+    suites = suitesFor(control);
   } catch (e) {
     if (e instanceof DebFormatError) throw new HttpError(422, `${asset.name}: ${e.message}`);
     throw e;
@@ -161,6 +156,9 @@ export async function publish(env: Env, deps: Deps, grant: Grant, raw: unknown, 
       throw new HttpError(409, `${r.package} ${r.version} ${r.architecture} already exists with another digest`);
     }
   }
+
+  // The last check, and the first write: a package another repository owns stops the whole publish.
+  for (const pkg of new Set(verified.map((v) => v.record.package))) await claimPackage(env, deps, pkg, grant);
 
   const results: { name: string; status: "created" | "unchanged" }[] = [];
   const written: PackageRecord[] = [];

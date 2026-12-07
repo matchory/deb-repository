@@ -104,6 +104,12 @@ async function readPackage(env: Env, pkg: string): Promise<{ records: PackageRec
   return obj && { records: parsePackage(key, await obj.json()), etag: obj.etag };
 }
 
+// The repositories that published `pkg`'s records ("owner/name" from publishedBy); empty when it has none.
+export async function publishersOf(env: Env, pkg: string): Promise<string[]> {
+  const current = await readPackage(env, pkg);
+  return [...new Set((current?.records ?? []).map((r) => r.publishedBy.slice(0, r.publishedBy.lastIndexOf("@"))))];
+}
+
 // Writes only if the package object is still the one read (or still absent); false when another writer came first.
 async function writePackage(env: Env, pkg: string, records: PackageRecord[], etag: string | undefined): Promise<boolean> {
   const written = await env.BUCKET.put(packageKey(pkg), JSON.stringify(records), {

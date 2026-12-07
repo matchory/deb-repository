@@ -5,6 +5,7 @@ import {
   ARM,
   ARM_SHA,
   ARM_VERSION,
+  REPO,
   adminClaims,
   bundles,
   call,
@@ -64,7 +65,7 @@ describe("POST /v1/yank", () => {
 
   it("a yanked version refuses other bytes: 409", async () => {
     const other = new TextEncoder().encode("other bytes");
-    await putPackage(testEnv(), await record("pam-entra-sudo", ARM_VERSION, other, { architecture: "arm64" }), other);
+    await putPackage(testEnv(), await record("pam-entra-sudo", ARM_VERSION, other, { architecture: "arm64", publishedBy: `${REPO}@v0.1.1` }), other);
     expect((await yank(true)).status).toBe(200);
     expect((await publishArm()).status).toBe(409);
   });

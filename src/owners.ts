@@ -1,0 +1,72 @@
+import type { Grant } from "./authorize";
+import type { Env } from "./env";
+import { HttpError, isObject, type Deps } from "./http";
+import { publishersOf } from "./store";
+
+type Producer = Extract<Grant, { kind: "producer" }>;
+type Owner = { repository_id: string; repository: string; claimedAt: string };
+
+// A package name belongs to the repository that first published it, by id, so a rename keeps it. Create-only, so
+// two first publishes of the same name cannot both claim it.
+const ownerKey = (pkg: string) => `state/owners/${pkg}.json`;
+
+// Launchpad's exact match over every binary Ubuntu has published: a name there could shadow an Ubuntu package.
+const launchpad = (pkg: string) =>
+  `https://api.launchpad.net/1.0/ubuntu/+archive/primary?ws.op=getPublishedBinaries&exact_match=true&ws.size=1&binary_name=${encodeURIComponent(pkg)}`;
+
+async function readOwner(env: Env, pkg: string): Promise<Owner | null> {
+  const obj = await env.BUCKET.get(ownerKey(pkg));
+  if (!obj) return null;
+  const raw: unknown = await obj.json();
+  if (!isObject(raw) || typeof raw.repository_id !== "string" || typeof raw.repository !== "string") {
+    throw new Error(`malformed owner record for ${pkg}`);
+  }
+  return raw as Owner;
+}
+
+async function inUbuntu(deps: Deps, pkg: string): Promise<boolean> {
+  const unavailable = () => new HttpError(502, `could not check ${pkg} against Ubuntu's archive, retry`);
+  let res: Response;
+  try {
+    res = await deps.fetch(launchpad(pkg), { headers: { accept: "application/json" } });
+  } catch {
+    throw unavailable();
+  }
+  if (!res.ok) throw unavailable();
+  const body: unknown = await res.json().catch(() => null);
+  if (!isObject(body) || !Array.isArray(body.entries)) throw unavailable();
+  return body.entries.length > 0;
+}
+
+// A repository publishes the package named after it: matchory/crawl-signer publishes crawl-signer. So no repository
+// can take a name another project will publish under later. Not a prefix: a repository named "crawl" could then
+// claim crawl-signer before crawl-signer's first publish.
+export function namedAfter(pkg: string, repository: string): boolean {
+  return pkg === repository.slice(repository.indexOf("/") + 1).toLowerCase();
+}
+
+// Lets `grant`'s repository publish `pkg`, claiming the name if no repository holds it yet; otherwise 403.
+export async function claimPackage(env: Env, deps: Deps, pkg: string, grant: Producer): Promise<void> {
+  if (!namedAfter(pkg, grant.repository)) {
+    throw new HttpError(403, `package ${pkg} is not named after ${grant.repository}`);
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const owner = await readOwner(env, pkg);
+    if (owner) {
+      if (owner.repository_id !== grant.repositoryId) throw new HttpError(403, `package ${pkg} belongs to ${owner.repository}`);
+      return;
+    }
+    // Published before owners were recorded: its records name the repository.
+    const publishers = await publishersOf(env, pkg);
+    if (publishers.some((r) => r !== grant.repository)) {
+      throw new HttpError(403, `package ${pkg} was published by ${publishers.join(", ")}`);
+    }
+    if (publishers.length === 0 && (await inUbuntu(deps, pkg))) {
+      throw new HttpError(403, `package ${pkg} is an Ubuntu package name`);
+    }
+    const claim: Owner = { repository_id: grant.repositoryId, repository: grant.repository, claimedAt: deps.now().toISOString() };
+    if (await env.BUCKET.put(ownerKey(pkg), JSON.stringify(claim), { onlyIf: { etagDoesNotMatch: "*" } })) return;
+    // Another publish claimed it first: the next round reads its claim.
+  }
+  throw new Error(`could not claim ${pkg}`);
+}

@@ -1,4 +1,4 @@
-import type { Grant } from "./allowlist";
+import type { Grant } from "./authorize";
 import { PACKAGE_NAME, SUITES, VERSION, isArch } from "./deb";
 import type { Env } from "./env";
 import { HttpError, isObject, type Deps, type LogFields } from "./http";
