@@ -33,7 +33,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh attestation trusted-root | head -n 1 | jq . > "$RUNNER_TEMP/trusted_root.json"
+          # Into a file first: `head` closing the pipe early kills gh with SIGPIPE, which pipefail turns into a failure.
+          gh attestation trusted-root > "$RUNNER_TEMP/trusted_roots.jsonl"
+          head -n 1 "$RUNNER_TEMP/trusted_roots.jsonl" | jq . > "$RUNNER_TEMP/trusted_root.json"
           jq -e '.tlogs | length > 0' "$RUNNER_TEMP/trusted_root.json" > /dev/null
           mv "$RUNNER_TEMP/trusted_root.json" src/trusted_root.json
 
