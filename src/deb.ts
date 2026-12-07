@@ -14,7 +14,8 @@ export const isArch = (v: unknown): v is Arch => (ARCHS as readonly unknown[]).i
 // Debian policy: lower case, at least two characters. Neither can contain "/", so both are safe in object keys.
 export const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]+$/;
 // The upstream part may hold ":" only after an epoch, and an epoch is digits only.
-export const VERSION = /^(?:[0-9]+:[0-9][A-Za-z0-9.+~:-]*|[0-9][A-Za-z0-9.+~-]*)$/;
+// A "-" starts a Debian revision, which dpkg refuses when empty, so the version cannot end in "-".
+export const VERSION = /^(?!.*-$)(?:[0-9]+:[0-9][A-Za-z0-9.+~:-]*|[0-9][A-Za-z0-9.+~-]*)$/;
 
 export type Control = {
   fields: [string, string][];
@@ -115,20 +116,31 @@ async function controlTar(name: string, data: Uint8Array): Promise<Uint8Array> {
   }
 }
 
-function tarFile(tar: Uint8Array, wanted: string[]): Uint8Array {
+// Typeflags that rename or resize the next entry (GNU long name/link, pax headers). GNU tar, which dpkg-deb
+// extracts with, honours them; refusing them keeps the name read here the name dpkg sees.
+const TAR_META = new Set(["L", "K", "x", "g"].map((c) => c.charCodeAt(0)));
+const TAR_REGULAR = new Set([0, 0x30, 0x37]);
+
+// The file dpkg reads from the control archive, found by the name GNU tar would extract it to.
+function tarControl(tar: Uint8Array): Uint8Array {
   let found: Uint8Array | undefined;
   let off = 0;
   while (off + TAR_BLOCK <= tar.length) {
     const header = tar.subarray(off, off + TAR_BLOCK);
     if (header.every((b) => b === 0)) break;
+    const typeflag = header[156];
+    if (TAR_META.has(typeflag)) throw new DebFormatError("long-name or pax entries in control archive");
+    // The ustar prefix would be prepended to the name.
+    if (header.subarray(345, 500).some((b) => b !== 0)) throw new DebFormatError("tar name prefix in control archive");
     const name = field(header, 0, 100).split("\0")[0];
     const sizeText = field(header, 124, 136).replace(/[\0 ]+$/, "").trim();
     if (!/^[0-7]+$/.test(sizeText)) throw new DebFormatError("bad tar entry size");
     const size = parseInt(sizeText, 8);
     const start = off + TAR_BLOCK;
     if (size > tar.length - start) throw new DebFormatError(`tar entry ${name} exceeds the archive`);
-    const typeflag = header[156];
-    if (wanted.includes(name) && (typeflag === 0x30 || typeflag === 0)) {
+    // "control", "./control" and "././/control" all extract to the same file.
+    if (name.split("/").filter((s) => s !== "" && s !== ".").join("/") === "control") {
+      if (!TAR_REGULAR.has(typeflag)) throw new DebFormatError("control is not a regular file");
       if (found) throw new DebFormatError("ambiguous control file in control archive");
       found = tar.subarray(start, start + size);
     }
@@ -140,8 +152,10 @@ function tarFile(tar: Uint8Array, wanted: string[]): Uint8Array {
 
 function parseFields(text: string): [string, string][] {
   const fields: [string, string][] = [];
-  for (const line of text.split("\n")) {
-    if (line === "") continue;
+  // One paragraph: dpkg ends it at the first empty line, so only trailing ones are allowed.
+  const lines = text.replace(/\n+$/, "").split("\n");
+  for (const line of lines) {
+    if (line === "") throw new DebFormatError("several paragraphs in control file");
     // apt may read a whitespace-only line as the end of the paragraph, splitting this one into two.
     if (/^[ \t]+$/.test(line)) throw new DebFormatError("whitespace-only line in control file");
     if (line.startsWith(" ") || line.startsWith("\t")) {
@@ -166,7 +180,7 @@ export async function readControl(deb: Uint8Array): Promise<Control> {
   const tar = await controlTar(member.name, member.data);
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(tarFile(tar, ["./control", "control"]));
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(tarControl(tar));
   } catch (e) {
     if (e instanceof DebFormatError) throw e;
     throw new DebFormatError("control file is not valid UTF-8");

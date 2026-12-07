@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DebFormatError, readControl, suitesFor, type Control } from "../src/deb";
-import { AMD, AMD_VERSION, ARM, ARM_VERSION, REBOOT, ar, deb, debWith, tar } from "./helpers";
+import { concat } from "../src/bytes";
+import { AMD, AMD_VERSION, ARM, ARM_VERSION, REBOOT, ar, deb, debWith, makeDeb, tar } from "./helpers";
 
 const text = (s: string) => new TextEncoder().encode(s);
 
@@ -121,6 +122,36 @@ describe("readControl", () => {
   it("refuses two entries named control", async () => {
     const d = await debWith(tar([["./control", text(CONTROL)], ["control", text(CONTROL)]]));
     await expect(readControl(d)).rejects.toThrow(/ambiguous/);
+  });
+
+  // One tar entry without the end-of-archive blocks, so entries can be joined.
+  const entry = (name: string, data: Uint8Array, flag = "0") => tar([[name, data]], undefined, flag).slice(0, -1024);
+  const archive = (...entries: Uint8Array[]) => concat([...entries, new Uint8Array(1024)]);
+
+  it("finds the control file under any name GNU tar extracts to control", async () => {
+    expect((await readControl(await debWith(archive(entry("././/control", text(CONTROL)))))).package).toBe("demo");
+    const d = await debWith(archive(entry("./control", text(CONTROL)), entry("././control", text(CONTROL.replace("demo", "sudo")))));
+    await expect(readControl(d)).rejects.toThrow(/ambiguous/);
+  });
+
+  it("refuses entries that rename the next one: GNU long names, pax headers, ustar prefixes", async () => {
+    const evil = text(CONTROL.replace("demo", "sudo"));
+    for (const flag of ["L", "K", "x", "g"]) {
+      const d = await debWith(archive(entry("././@LongLink", text("./control"), flag), entry("./x", evil), entry("./control", text(CONTROL))));
+      await expect(readControl(d)).rejects.toThrow(/long-name or pax/);
+    }
+    const prefixed = entry("control", evil);
+    prefixed.set(text("."), 345);
+    await expect(readControl(await debWith(archive(prefixed)))).rejects.toThrow(/prefix/);
+  });
+
+  it("refuses a second paragraph, but not trailing empty lines", async () => {
+    await bad(CONTROL + "\nDepends: evil\n");
+    await expect(readControl(await makeDeb(CONTROL + "\n\n"))).resolves.toMatchObject({ package: "demo" });
+  });
+
+  it("refuses an empty Debian revision", async () => {
+    await bad(CONTROL.replace("Version: 1.0~ubuntu24.04", "Version: 1.0~ubuntu24.04-"));
   });
 
   it("refuses a tar header claiming more bytes than exist", async () => {

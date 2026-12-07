@@ -6,7 +6,7 @@ import { HttpError, isObject, type Deps, type LogFields } from "./http";
 import { rebuild } from "./indexes";
 import { ProvenanceError, verifyProvenance } from "./provenance";
 import { ConflictError, getRecord, poolKey, putPackage, type PackageRecord } from "./store";
-import { upstreamVersion } from "./version";
+import { compareVersions, upstreamVersion } from "./version";
 
 type Producer = Extract<Grant, { kind: "producer" }>;
 type Asset = { name: string; bundle: unknown };
@@ -151,11 +151,11 @@ export async function publish(env: Env, deps: Deps, grant: Grant, raw: unknown, 
   const verified: Verified[] = [];
   for (const [i, a] of assets.entries()) verified.push(await verifyAsset(deps, grant, a, bodies[i], logged[i]));
 
-  const keys = new Set<string>();
-  for (const { name, record: r } of verified) {
-    const key = `${r.package} ${r.version} ${r.architecture}`;
-    if (keys.has(key)) throw new HttpError(422, `${name}: ${r.package} ${r.version} ${r.architecture} appears twice`);
-    keys.add(key);
+  for (const [i, { name, record: r }] of verified.entries()) {
+    const twice = verified
+      .slice(0, i)
+      .some(({ record: o }) => o.package === r.package && o.architecture === r.architecture && compareVersions(o.version, r.version) === 0);
+    if (twice) throw new HttpError(422, `${name}: ${r.package} ${r.version} ${r.architecture} appears twice`);
     const existing = await getRecord(env, r.package, r.version, r.architecture);
     if (existing && existing.sha256 !== r.sha256) {
       throw new HttpError(409, `${r.package} ${r.version} ${r.architecture} already exists with another digest`);

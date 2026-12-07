@@ -17,7 +17,7 @@ The public key is published at `https://deb.matchory.net/matchory.asc`; save it 
 A release workflow must meet these requirements, after it has built the `.deb` files and published them as release assets:
 
 1. The `.deb` files carry authoritative control data. `Package` must be granted to the repository (see below) and be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A package of kind `per-release` must have a version ending in `~ubuntuNN.NN` (24.04 or 26.04) and goes to that release's suite only. A package of kind `any-release` goes to all suites.
-2. Each `.deb` must be attested with `actions/attest-build-provenance` in the same workflow run.
+2. Each `.deb` must be attested with `actions/attest-build-provenance` by the allowlisted workflow file at `refs/tags/<tag>`: any run of that workflow at that tag counts, but the attest step must run in that file itself, not in a reusable workflow.
 3. A job must call `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
 
 The Worker checks that the token's workflow is the one in the allowlist, running from a tag push (`job_workflow_ref` must be that workflow file at the tag). The publish job must therefore live in the allowlisted workflow file itself, not in a reusable workflow.

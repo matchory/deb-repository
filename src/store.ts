@@ -1,7 +1,7 @@
 import { sha256Hex } from "./bytes";
 import { SUITES, isArch, type Arch, type Suite } from "./deb";
 import type { Env } from "./env";
-import { withoutEpoch } from "./version";
+import { compareVersions, withoutEpoch } from "./version";
 
 export type PackageRecord = {
   package: string;
@@ -46,7 +46,9 @@ export function packageKey(pkg: string): string {
   return `${PACKAGES_PREFIX}${pkg}.json`;
 }
 
-const sameRecord = (r: PackageRecord, version: string, arch: Arch) => r.version === version && r.architecture === arch;
+// dpkg's equality, not the string's: "0:1.0" and "1.0" (or "1.0-01" and "1.0-1") are one version.
+const sameRecord = (r: PackageRecord, version: string, arch: Arch) =>
+  r.architecture === arch && compareVersions(r.version, version) === 0;
 
 function assertKeyParts(...parts: string[]): void {
   for (const part of parts) {

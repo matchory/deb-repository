@@ -68,6 +68,16 @@ describe("putPackage", () => {
     expect((await storedRecord("pb")).sha256).toBe(ra.sha256);
   });
 
+  it("treats versions dpkg considers equal as one: no republish under 0:1.0 or 1.0-01", async () => {
+    const a = enc.encode("eq-a");
+    const b = enc.encode("eq-b");
+    await putPackage(e, await record("pq", "1.0-1", a), a);
+    await setYanked(e, "pq", "0:1.0-1", "amd64", true);
+    expect((await getRecord(e, "pq", "1.0-01", "amd64"))!.yanked).toBe(true);
+    await expect(putPackage(e, await record("pq", "0:1.0-1", b), b)).rejects.toBeInstanceOf(ConflictError);
+    await expect(putPackage(e, await record("pq", "1.0-01", b), b)).rejects.toBeInstanceOf(ConflictError);
+  });
+
   it("refuses another digest after a yank", async () => {
     const a = enc.encode("ya");
     const b = enc.encode("yb");
