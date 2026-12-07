@@ -2,18 +2,20 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   ConflictError,
   NotFoundError,
+  getRecord,
   listRecords,
+  packageKey,
   poolKey,
   putPackage,
-  recordKey,
   setYanked,
   type PackageRecord,
 } from "../src/store";
+import { SUITES } from "../src/deb";
 import { clearBucket, record, testEnv, text, wrapBucket } from "./helpers";
 
 const enc = new TextEncoder();
 const e = testEnv();
-const storedRecord = async (pkg: string) => JSON.parse(await text(recordKey(pkg, "1.0", "amd64"))) as PackageRecord;
+const storedRecord = async (pkg: string) => (await getRecord(e, pkg, "1.0", "amd64"))!;
 
 beforeEach(clearBucket);
 
@@ -23,7 +25,7 @@ describe("keys", () => {
     expect(poolKey("libfoo", "1.0", "arm64", "ab")).toBe("pool/main/libf/libfoo/ab/libfoo_1.0_arm64.deb");
     expect(poolKey("lib", "1.0", "amd64", "ab")).toBe("pool/main/l/lib/ab/lib_1.0_amd64.deb");
     expect(poolKey("foo", "1:2.0", "amd64", "ab")).toBe("pool/main/f/foo/ab/foo_2.0_amd64.deb");
-    expect(recordKey("foo", "1.0", "amd64")).toBe("state/records/foo/1.0/amd64.json");
+    expect(packageKey("foo")).toBe("state/packages/foo.json");
   });
 });
 
@@ -31,10 +33,27 @@ describe("putPackage", () => {
   it("creates, then reports unchanged for the same digest", async () => {
     const body = enc.encode("one");
     const r = await record("pa", "1.0", body);
-    expect(await putPackage(e, r, body)).toBe("created");
+    expect(await putPackage(e, r, body)).toEqual({ status: "created", record: r });
     expect(await text(r.filename)).toBe("one");
     expect(await storedRecord("pa")).toEqual(r);
-    expect(await putPackage(e, r, body)).toBe("unchanged");
+    expect(await putPackage(e, r, body)).toEqual({ status: "unchanged", record: r });
+  });
+
+  it("reports the stored record, not the new one, when unchanged", async () => {
+    const body = enc.encode("kind");
+    const r = await record("pk", "1.0", body, { suites: ["noble"] });
+    await putPackage(e, r, body);
+    const again = { ...r, suites: [...SUITES], publishedBy: "retry" };
+    expect(await putPackage(e, again, body)).toEqual({ status: "unchanged", record: r });
+  });
+
+  it("keeps both versions when two versions of one package are put at once", async () => {
+    const a = enc.encode("v1");
+    const b = enc.encode("v2");
+    const ra = await record("pv", "1.0", a);
+    const rb = await record("pv", "2.0", b);
+    await Promise.all([putPackage(e, ra, a), putPackage(e, rb, b)]);
+    expect((await listRecords(e)).map((r) => r.version).sort()).toEqual(["1.0", "2.0"]);
   });
 
   it("refuses another digest and writes nothing", async () => {
@@ -78,9 +97,11 @@ describe("putPackage", () => {
   describe("lost create-only race", () => {
     // A competitor writes its record just before ours.
     const racing = (competing: PackageRecord) => {
-      const key = recordKey(competing.package, competing.version, competing.architecture);
+      const key = packageKey(competing.package);
+      let raced = false;
       const put = async (k: string, value: string, options?: R2PutOptions) => {
-        if (k === key) await e.BUCKET.put(k, JSON.stringify(competing));
+        if (k === key && !raced) await e.BUCKET.put(k, JSON.stringify([competing]));
+        raced ||= k === key;
         return e.BUCKET.put(k, value, options);
       };
       return { ...e, BUCKET: wrapBucket({ put }) };
@@ -95,7 +116,7 @@ describe("putPackage", () => {
     it("is unchanged when the competitor has the same digest", async () => {
       const a = enc.encode("rs");
       const r = await record("pi", "1.0", a);
-      expect(await putPackage(racing({ ...r, publishedBy: "other" }), r, a)).toBe("unchanged");
+      expect(await putPackage(racing({ ...r, publishedBy: "other" }), r, a)).toMatchObject({ status: "unchanged" });
     });
   });
 
@@ -134,25 +155,41 @@ describe("setYanked", () => {
 });
 
 describe("listRecords", () => {
-  it("paginates past one page", async () => {
+  it("paginates past one page of packages", async () => {
     const body = enc.encode("l");
     for (let i = 0; i < 1005; i++) {
-      const r = await record("pg", `1.${i}`, body);
-      await e.BUCKET.put(recordKey("pg", `1.${i}`, "amd64"), JSON.stringify(r));
+      await e.BUCKET.put(packageKey(`pg${i}`), JSON.stringify([await record(`pg${i}`, "1.0", body)]));
     }
     expect(await listRecords(e)).toHaveLength(1005);
   }, 60000);
 
+  it("reads one object per package, however many versions it has", async () => {
+    const body = enc.encode("n");
+    const many = await Promise.all(Array.from({ length: 300 }, (_, i) => record("pn", `1.${i}`, body)));
+    await e.BUCKET.put(packageKey("pn"), JSON.stringify(many));
+    let gets = 0;
+    const get = (k: string) => (gets++, e.BUCKET.get(k));
+    expect(await listRecords({ ...e, BUCKET: wrapBucket({ get }) })).toHaveLength(300);
+    expect(gets).toBe(1);
+  });
+
   it("fails closed on a valid record that disagrees with its key", async () => {
-    await e.BUCKET.put("state/records/liar/1.0/amd64.json", JSON.stringify(await record("other", "1.0", enc.encode("m"))));
+    await e.BUCKET.put(packageKey("liar"), JSON.stringify([await record("other", "1.0", enc.encode("m"))]));
     await expect(listRecords(e)).rejects.toThrow(/does not match its contents/);
   });
 
+  it("fails closed on a version recorded twice", async () => {
+    const r = await record("twice", "1.0", enc.encode("t"));
+    await e.BUCKET.put(packageKey("twice"), JSON.stringify([r, { ...r, sha256: "0".repeat(64) }]));
+    await expect(listRecords(e)).rejects.toThrow(/duplicate record/);
+  });
+
   it.each([
-    ["an unparsable record", "{nope"],
-    ["a record missing fields", JSON.stringify({ package: "bad" })],
+    ["an unparsable package object", "{nope"],
+    ["a package object that is not a list", JSON.stringify({ package: "bad" })],
+    ["a record missing fields", JSON.stringify([{ package: "bad" }])],
   ])("fails closed on %s", async (_name, raw) => {
-    await e.BUCKET.put("state/records/bad/1.0/amd64.json", raw);
+    await e.BUCKET.put(packageKey("bad"), raw);
     await expect(listRecords(e)).rejects.toThrow();
   });
 
@@ -161,7 +198,7 @@ describe("listRecords", () => {
     ["an unknown suite", { suites: ["focal"] }],
   ])("fails closed on %s", async (_name, over) => {
     const r = { ...(await record("bad", "1.0", enc.encode("b"))), ...over };
-    await e.BUCKET.put("state/records/bad/1.0/amd64.json", JSON.stringify(r));
+    await e.BUCKET.put(packageKey("bad"), JSON.stringify([r]));
     await expect(listRecords(e)).rejects.toThrow(/malformed record/);
   });
 });

@@ -13,7 +13,8 @@ export const isArch = (v: unknown): v is Arch => (ARCHS as readonly unknown[]).i
 
 // Debian policy: lower case, at least two characters. Neither can contain "/", so both are safe in object keys.
 export const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]+$/;
-export const VERSION = /^[0-9][A-Za-z0-9.+~:-]*$/;
+// The upstream part may hold ":" only after an epoch, and an epoch is digits only.
+export const VERSION = /^(?:[0-9]+:[0-9][A-Za-z0-9.+~:-]*|[0-9][A-Za-z0-9.+~-]*)$/;
 
 export type Control = {
   fields: [string, string][];
@@ -141,6 +142,8 @@ function parseFields(text: string): [string, string][] {
   const fields: [string, string][] = [];
   for (const line of text.split("\n")) {
     if (line === "") continue;
+    // apt may read a whitespace-only line as the end of the paragraph, splitting this one into two.
+    if (/^[ \t]+$/.test(line)) throw new DebFormatError("whitespace-only line in control file");
     if (line.startsWith(" ") || line.startsWith("\t")) {
       if (fields.length === 0) throw new DebFormatError("continuation line before first field");
       fields[fields.length - 1][1] += `\n${line}`;
@@ -148,7 +151,12 @@ function parseFields(text: string): [string, string][] {
     }
     const colon = line.indexOf(":");
     if (colon <= 0) throw new DebFormatError(`malformed control line: ${line.slice(0, 40)}`);
-    fields.push([line.slice(0, colon), line.slice(colon + 1).trim()]);
+    const name = line.slice(0, colon);
+    // apt reads field names case-insensitively, so "package" would duplicate "Package" in the index.
+    if (fields.some(([k]) => k.toLowerCase() === name.toLowerCase())) {
+      throw new DebFormatError(`duplicate ${name.slice(0, 40)} field`);
+    }
+    fields.push([name, line.slice(colon + 1).trim()]);
   }
   return fields;
 }
@@ -165,11 +173,7 @@ export async function readControl(deb: Uint8Array): Promise<Control> {
   }
   const fields = parseFields(text);
   // Field names match case-sensitively: a differently-cased name counts as missing (fails closed).
-  const get = (key: string) => {
-    const hits = fields.filter(([k]) => k === key);
-    if (hits.length > 1) throw new DebFormatError(`duplicate ${key} field`);
-    return hits[0]?.[1];
-  };
+  const get = (key: string) => fields.find(([k]) => k === key)?.[1];
   const pkg = get("Package");
   const version = get("Version");
   const architecture = get("Architecture");

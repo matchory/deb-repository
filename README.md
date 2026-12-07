@@ -79,7 +79,7 @@ publish-deb:
           --data-binary @body.json
 ```
 
-Request body: `{"tag": "v1.2.3", "assets": [{"name": "<file>.deb", "bundle": <Sigstore bundle>}]}`. 1 to 32 assets, names matching `[A-Za-z0-9._+~-]+.deb`, `tag` equal to the tag in the token. Each `.deb` may be up to 32 MiB, all together 48 MiB, and the request body up to 4 MiB. The Worker rejects the whole request if any asset fails; nothing is written then. The same version and architecture can be published again only with the same digest (reported as `unchanged`), so a retry is safe.
+Request body: `{"tag": "v1.2.3", "assets": [{"name": "<file>.deb", "bundle": <Sigstore bundle>}]}`. 1 to 32 assets, names matching `[A-Za-z0-9._+~-]+.deb`, `tag` equal to the tag in the token. Each `.deb` may be up to 32 MiB, all together 48 MiB, and the request body up to 4 MiB. The Worker rejects the whole request if any asset fails; nothing is written then, except when a concurrent publish of the same version wins the race (409): the assets before it stay published. The same version and architecture can be published again only with the same digest (reported as `unchanged`), so a retry is safe.
 
 Success is `200` with `{"results": [{"name", "status": "created" | "unchanged"}]}`. Errors are `{"error": "<message>"}`:
 

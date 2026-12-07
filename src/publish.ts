@@ -5,7 +5,7 @@ import type { Env } from "./env";
 import { HttpError, isObject, type Deps, type LogFields } from "./http";
 import { rebuild } from "./indexes";
 import { ProvenanceError, verifyProvenance } from "./provenance";
-import { ConflictError, getRecord, poolKey, putPackage, recordKey, type PackageRecord } from "./store";
+import { ConflictError, getRecord, poolKey, putPackage, type PackageRecord } from "./store";
 import { upstreamVersion } from "./version";
 
 type Producer = Extract<Grant, { kind: "producer" }>;
@@ -153,11 +153,11 @@ export async function publish(env: Env, deps: Deps, grant: Grant, raw: unknown, 
 
   const keys = new Set<string>();
   for (const { name, record: r } of verified) {
-    const key = recordKey(r.package, r.version, r.architecture);
+    const key = `${r.package} ${r.version} ${r.architecture}`;
     if (keys.has(key)) throw new HttpError(422, `${name}: ${r.package} ${r.version} ${r.architecture} appears twice`);
     keys.add(key);
     const existing = await getRecord(env, r.package, r.version, r.architecture);
-    if (existing && existing.record.sha256 !== r.sha256) {
+    if (existing && existing.sha256 !== r.sha256) {
       throw new HttpError(409, `${r.package} ${r.version} ${r.architecture} already exists with another digest`);
     }
   }
@@ -167,8 +167,10 @@ export async function publish(env: Env, deps: Deps, grant: Grant, raw: unknown, 
   let conflict: ConflictError | undefined;
   for (const { name, record, body } of verified) {
     try {
-      results.push({ name, status: await putPackage(env, record, body) });
-      written.push(record);
+      const put = await putPackage(env, record, body);
+      results.push({ name, status: put.status });
+      // The stored record: an unchanged one keeps the suites it was first published to.
+      written.push(put.record);
     } catch (e) {
       if (!(e instanceof ConflictError)) throw e;
       conflict = e;

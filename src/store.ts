@@ -31,7 +31,8 @@ export class NotFoundError extends Error {
   }
 }
 
-const RECORDS_PREFIX = "state/records/";
+// One object per package holding all its records, so a rebuild reads one object per package, not per release.
+const PACKAGES_PREFIX = "state/packages/";
 const MAX_ATTEMPTS = 5;
 
 // Content-addressed, so a publish that loses the record race never overwrites the bytes the index points at.
@@ -41,9 +42,11 @@ export function poolKey(pkg: string, version: string, arch: Arch, sha256: string
   return `pool/main/${prefix}/${pkg}/${sha256}/${pkg}_${withoutEpoch(version)}_${arch}.deb`;
 }
 
-export function recordKey(pkg: string, version: string, arch: Arch): string {
-  return `${RECORDS_PREFIX}${pkg}/${version}/${arch}.json`;
+export function packageKey(pkg: string): string {
+  return `${PACKAGES_PREFIX}${pkg}.json`;
 }
+
+const sameRecord = (r: PackageRecord, version: string, arch: Arch) => r.version === version && r.architecture === arch;
 
 function assertKeyParts(...parts: string[]): void {
   for (const part of parts) {
@@ -70,32 +73,48 @@ function parseRecord(key: string, raw: unknown): PackageRecord {
     typeof r.yanked === "boolean" &&
     str(r.publishedAt) &&
     str(r.publishedBy);
-  if (!ok) throw new Error(`malformed record ${key}`);
-  const rec = r as unknown as PackageRecord;
-  if (key !== recordKey(rec.package, rec.version, rec.architecture)) {
-    throw new Error(`record ${key} does not match its contents`);
-  }
-  return rec;
+  if (!ok) throw new Error(`malformed record in ${key}`);
+  return r as unknown as PackageRecord;
 }
 
-// One record, validated; null when there is none.
-export async function getRecord(
-  env: Env,
-  pkg: string,
-  version: string,
-  arch: Arch,
-): Promise<{ record: PackageRecord; etag: string } | null> {
-  assertKeyParts(pkg, version, arch);
-  const key = recordKey(pkg, version, arch);
+function parsePackage(key: string, raw: unknown): PackageRecord[] {
+  if (!Array.isArray(raw)) throw new Error(`malformed record in ${key}`);
+  const records = raw.map((r) => parseRecord(key, r));
+  records.forEach((rec, i) => {
+    if (key !== packageKey(rec.package)) throw new Error(`record in ${key} does not match its contents`);
+    if (records.findIndex((o) => sameRecord(o, rec.version, rec.architecture)) !== i) {
+      throw new Error(`duplicate record ${rec.version} ${rec.architecture} in ${key}`);
+    }
+  });
+  return records;
+}
+
+// All records of one package, validated, with the etag to write them back conditionally; null when there are none.
+async function readPackage(env: Env, pkg: string): Promise<{ records: PackageRecord[]; etag: string } | null> {
+  const key = packageKey(pkg);
   const obj = await env.BUCKET.get(key);
-  return obj && { record: parseRecord(key, await obj.json()), etag: obj.etag };
+  return obj && { records: parsePackage(key, await obj.json()), etag: obj.etag };
 }
 
+// Writes only if the package object is still the one read (or still absent); false when another writer came first.
+async function writePackage(env: Env, pkg: string, records: PackageRecord[], etag: string | undefined): Promise<boolean> {
+  const written = await env.BUCKET.put(packageKey(pkg), JSON.stringify(records), {
+    onlyIf: etag ? { etagMatches: etag } : { etagDoesNotMatch: "*" },
+  });
+  return written !== null;
+}
+
+export async function getRecord(env: Env, pkg: string, version: string, arch: Arch): Promise<PackageRecord | null> {
+  assertKeyParts(pkg, version, arch);
+  return (await readPackage(env, pkg))?.records.find((r) => sameRecord(r, version, arch)) ?? null;
+}
+
+// `record` is the stored one: on "unchanged" it is the earlier publish's, which may differ from `rec` in suites.
 export async function putPackage(
   env: Env,
   rec: PackageRecord,
   body: Uint8Array,
-): Promise<"created" | "unchanged"> {
+): Promise<{ status: "created" | "unchanged"; record: PackageRecord }> {
   assertKeyParts(rec.package, rec.version, rec.architecture);
   if (rec.size !== body.length) throw new Error("record size does not match the body");
   if (rec.sha256 !== (await sha256Hex(body))) throw new Error("record sha256 does not match the body");
@@ -103,21 +122,21 @@ export async function putPackage(
     throw new Error("record filename is not the content-addressed pool key");
   }
 
-  const verdict = async (): Promise<"unchanged" | "absent"> => {
-    const existing = await getRecord(env, rec.package, rec.version, rec.architecture);
-    if (!existing) return "absent";
-    if (existing.record.sha256 === rec.sha256) return "unchanged";
-    throw new ConflictError(`${rec.package} ${rec.version} ${rec.architecture} already exists with another digest`);
-  };
-
-  if ((await verdict()) === "unchanged") return "unchanged";
-  await env.BUCKET.put(rec.filename, body);
-  const written = await env.BUCKET.put(recordKey(rec.package, rec.version, rec.architecture), JSON.stringify(rec), {
-    onlyIf: { etagDoesNotMatch: "*" },
-  });
-  if (written) return "created";
-  if ((await verdict()) === "unchanged") return "unchanged";
-  throw new Error("record vanished during publish");
+  let pooled = false;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const current = await readPackage(env, rec.package);
+    const existing = current?.records.find((r) => sameRecord(r, rec.version, rec.architecture));
+    if (existing) {
+      if (existing.sha256 === rec.sha256) return { status: "unchanged", record: existing };
+      throw new ConflictError(`${rec.package} ${rec.version} ${rec.architecture} already exists with another digest`);
+    }
+    if (!pooled) await env.BUCKET.put(rec.filename, body);
+    pooled = true;
+    if (await writePackage(env, rec.package, [...(current?.records ?? []), rec], current?.etag)) {
+      return { status: "created", record: rec };
+    }
+  }
+  throw new Error(`could not record ${rec.package}: too many concurrent writers`);
 }
 
 export async function setYanked(
@@ -127,29 +146,27 @@ export async function setYanked(
   arch: Arch,
   yanked: boolean,
 ): Promise<PackageRecord> {
-  const key = recordKey(pkg, version, arch);
+  assertKeyParts(pkg, version, arch);
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const current = await getRecord(env, pkg, version, arch);
-    if (!current) throw new NotFoundError(`no record for ${pkg} ${version} ${arch}`);
-    const rec = { ...current.record, yanked };
-    const written = await env.BUCKET.put(key, JSON.stringify(rec), {
-      onlyIf: { etagMatches: current.etag },
-    });
-    if (written) return rec;
+    const current = await readPackage(env, pkg);
+    const existing = current?.records.find((r) => sameRecord(r, version, arch));
+    if (!current || !existing) throw new NotFoundError(`no record for ${pkg} ${version} ${arch}`);
+    const rec = { ...existing, yanked };
+    if (await writePackage(env, pkg, current.records.map((r) => (r === existing ? rec : r)), current.etag)) return rec;
   }
-  throw new Error(`could not update ${key}: too many concurrent writers`);
+  throw new Error(`could not update ${packageKey(pkg)}: too many concurrent writers`);
 }
 
-// One get per record (serial): mind the Workers subrequest limit when calling this.
+// One get per package (serial), however many versions each has.
 export async function listRecords(env: Env): Promise<PackageRecord[]> {
   const records: PackageRecord[] = [];
   let cursor: string | undefined;
   do {
-    const page = await env.BUCKET.list({ prefix: RECORDS_PREFIX, cursor });
+    const page = await env.BUCKET.list({ prefix: PACKAGES_PREFIX, cursor });
     for (const o of page.objects) {
       const obj = await env.BUCKET.get(o.key);
-      if (!obj) throw new Error(`record ${o.key} disappeared while listing`);
-      records.push(parseRecord(o.key, await obj.json()));
+      if (!obj) throw new Error(`${o.key} disappeared while listing`);
+      records.push(...parsePackage(o.key, await obj.json()));
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);

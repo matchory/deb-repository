@@ -90,6 +90,25 @@ describe("readControl", () => {
     await bad(CONTROL.replace("Package:", "package:"));
   });
 
+  it("refuses a field repeated in another case", async () => {
+    await bad(CONTROL + "package: other\n");
+    await bad(CONTROL + "version: 9.9.9\n");
+    await bad(CONTROL + "Depends: a\ndepends: b\n");
+  });
+
+  it("refuses a whitespace-only line", async () => {
+    await bad(CONTROL + "Description: x\n \npackage: other\n");
+    await bad(CONTROL + "Description: x\n\t\n more\n");
+  });
+
+  it("refuses a malformed epoch", async () => {
+    await bad(CONTROL.replace("Version: 1.0~ubuntu24.04", "Version: 1a:1.0~ubuntu24.04"));
+    await bad(CONTROL.replace("Version: 1.0~ubuntu24.04", "Version: 1.0:1.0~ubuntu24.04"));
+    await expect(
+      readControl(await debWith(tar([["./control", text(CONTROL.replace("Version: 1.0", "Version: 2:1.0"))]]))),
+    ).resolves.toMatchObject({ version: "2:1.0~ubuntu24.04" });
+  });
+
   it("refuses a BOM", async () => {
     await bad("\uFEFF" + CONTROL);
   });

@@ -1,11 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import { publish as publishHandler } from "../src/publish";
-import { poolKey, putPackage, recordKey } from "../src/store";
+import { getRecord, packageKey, poolKey, putPackage } from "../src/store";
 import {
   AMD,
   AMD_SHA,
-  AMD_VERSION,
   ARM,
   ARM_SHA,
   ARM_VERSION,
@@ -89,7 +88,7 @@ describe("POST /v1/publish", () => {
     expect(await packagesFor("noble", "amd64")).not.toContain(AMD_SHA);
     expect(await packagesFor("resolute", "amd64")).toContain(`SHA256: ${AMD_SHA}\n`);
 
-    expect(JSON.parse(await text(recordKey("pam-entra-sudo", ARM_VERSION, "arm64")))).toMatchObject({
+    expect(await getRecord(testEnv(), "pam-entra-sudo", ARM_VERSION, "arm64")).toMatchObject({
       publishedBy: `${REPO}@v0.1.1`,
       publishedAt: "2026-12-05T12:00:00.000Z",
       suites: ["noble"],
@@ -104,6 +103,24 @@ describe("POST /v1/publish", () => {
     const again = await publish(body);
     expect(again.json.results).toEqual([{ name: ARM, status: "unchanged" }]);
     expect(await testEnv().BUCKET.head("dists/noble/InRelease")).not.toBeNull();
+  });
+
+  it("rebuilds an unchanged asset's stored suites, even after its kind changed in the allowlist", async () => {
+    const stub = stubFetch("v0.1.1", fixtures);
+    const grant = {
+      kind: "producer" as const,
+      repository: REPO,
+      workflow: ".github/workflows/release.yml",
+      tag: "v0.1.1",
+      packages: { "pam-entra-sudo": "per-release" as const },
+    };
+    const body = { tag: "v0.1.1", assets: [asset(ARM)] };
+    await publishHandler(testEnv(), deps(stub.fetch), grant, body, {});
+    const anyRelease = { ...grant, packages: { "pam-entra-sudo": "any-release" as const } };
+    const again = await publishHandler(testEnv(), deps(stub.fetch), anyRelease, body, {});
+    expect(await again.json()).toEqual({ results: [{ name: ARM, status: "unchanged" }] });
+    expect(await testEnv().BUCKET.head("dists/noble/InRelease")).not.toBeNull();
+    expect(await testEnv().BUCKET.head("dists/resolute/InRelease")).toBeNull();
   });
 
   it("refuses a tag whose version differs from the .deb's: 422, nothing written", async () => {
@@ -131,7 +148,7 @@ describe("POST /v1/publish", () => {
     expect(res.status).toBe(422);
     expect(json.error).toMatch(new RegExp(`^${bad}: .*digest`));
     const bucket = testEnv().BUCKET;
-    expect(await bucket.head(recordKey("pam-entra-sudo", ARM_VERSION, "arm64"))).toBeNull();
+    expect(await bucket.head(packageKey("pam-entra-sudo"))).toBeNull();
     expect(await bucket.head(poolKey("pam-entra-sudo", ARM_VERSION, "arm64", ARM_SHA))).toBeNull();
     expect(await bucket.head("dists/noble/InRelease")).toBeNull();
     expect(await bucketKeys()).toEqual([]);
@@ -265,7 +282,8 @@ describe("POST /v1/publish", () => {
     const real = testEnv().BUCKET;
     const put = async (key: string, value: string | Uint8Array, options?: R2PutOptions) => {
       const result = await real.put(key, value, options);
-      if (key === recordKey("pam-entra-sudo", AMD_VERSION, "amd64")) await putPackage(testEnv(), racer, other);
+      // The package object is written for amd64 first; the racer then records arm64 before our arm64 write.
+      if (key === packageKey("pam-entra-sudo")) await putPackage(testEnv(), racer, other);
       return result;
     };
     return { bucket: wrapBucket({ put }), racerSha: racer.sha256 };
@@ -282,7 +300,7 @@ describe("POST /v1/publish", () => {
     const { bucket, racerSha } = await racingBucket();
     const res = await racePublish({ ...testEnv(), BUCKET: bucket });
     expect(res.status).toBe(409);
-    expect(JSON.parse(await text(recordKey("pam-entra-sudo", ARM_VERSION, "arm64"))).sha256).toBe(racerSha);
+    expect((await getRecord(testEnv(), "pam-entra-sudo", ARM_VERSION, "arm64"))!.sha256).toBe(racerSha);
     expect(await packagesFor("resolute", "amd64")).toContain(`SHA256: ${AMD_SHA}\n`);
   });
 
