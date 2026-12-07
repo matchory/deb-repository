@@ -5,6 +5,7 @@ import { concat, sha256Hex } from "../src/bytes";
 import type { Arch } from "../src/deb";
 import type { Env } from "../src/env";
 import type { Deps } from "../src/http";
+import { ORGANIZATION_ID } from "../src/authorize";
 import { AUDIENCE, ISSUER } from "../src/oidc";
 import { poolKey, type PackageRecord } from "../src/store";
 import { handle } from "../src/worker";
@@ -141,6 +142,9 @@ const jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(pair.publicKey)), 
 export const producerClaims = (tag = "v0.1.1", repository = REPO, repository_id = "1454270496") => ({
   repository,
   repository_id,
+  repository_owner_id: ORGANIZATION_ID,
+  repository_visibility: "public",
+  ref_protected: "true",
   job_workflow_ref: `${repository}/.github/workflows/release.yml@refs/tags/${tag}`,
   ref: `refs/tags/${tag}`,
   event_name: "push",
@@ -149,6 +153,9 @@ export const producerClaims = (tag = "v0.1.1", repository = REPO, repository_id 
 export const adminClaims = () => ({
   repository: "matchory/deb-repository",
   repository_id: "1484987804",
+  repository_owner_id: ORGANIZATION_ID,
+  repository_visibility: "public",
+  ref_protected: "true",
   job_workflow_ref: "matchory/deb-repository/.github/workflows/admin.yml@refs/heads/main",
   ref: "refs/heads/main",
   event_name: "workflow_dispatch",
@@ -164,19 +171,32 @@ export const mint = (claims: Record<string, unknown>) =>
     .setExpirationTime("5m")
     .sign(pair.privateKey);
 
-// Serves `files` only at the release download URL of `tag`; any other URL fails the test.
-export function stubFetch(tag: string, files: Record<string, Uint8Array>) {
+// Serves `files` only at the release download URL of `tag`, and Launchpad's binary lookup, which finds the names in
+// `ubuntu` (or answers `launchpadStatus`); any other URL fails the test. `calls` holds the downloads, `lookups` the
+// names looked up.
+export function stubFetch(
+  tag: string,
+  files: Record<string, Uint8Array>,
+  opts: { ubuntu?: string[]; launchpadStatus?: number; repository?: string } = {},
+) {
   const calls: string[] = [];
+  const lookups: string[] = [];
   const fetch = (async (input: RequestInfo | URL) => {
     const url = input instanceof Request ? input.url : String(input);
+    if (url.startsWith("https://api.launchpad.net/")) {
+      const name = new URL(url).searchParams.get("binary_name") ?? "";
+      lookups.push(name);
+      if (opts.launchpadStatus) return new Response("unavailable", { status: opts.launchpadStatus });
+      return Response.json({ total_size: 0, entries: (opts.ubuntu ?? []).includes(name) ? [{ binary_package_name: name }] : [] });
+    }
     calls.push(url);
-    const prefix = `https://github.com/${REPO}/releases/download/${tag}/`;
+    const prefix = `https://github.com/${opts.repository ?? REPO}/releases/download/${tag}/`;
     if (!url.startsWith(prefix)) throw new Error(`unexpected fetch ${url}`);
     const body = files[decodeURIComponent(url.slice(prefix.length))];
     if (!body) return new Response("not found", { status: 404 });
     return new Response(body, { headers: { "content-length": String(body.length) } });
   }) as typeof globalThis.fetch;
-  return { fetch, calls };
+  return { fetch, calls, lookups };
 }
 
 export const deps = (fetch: typeof globalThis.fetch): Deps => ({
