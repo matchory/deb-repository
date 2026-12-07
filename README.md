@@ -19,10 +19,10 @@ A release workflow must meet these requirements, after it has built the `.deb` f
 1. The repository is a public repository of the matchory organization, and publishes the package named after it (see [Package names](#package-names)). No registration is needed.
 2. Its `v*` tags are protected: a tag ruleset limits who may create them and forbids moving or deleting them. The token's `ref_protected` claim must be `true`; without it, anyone with write access could tag an unreviewed commit whose workflow they changed, and publish from it.
 3. The `.deb` files carry authoritative control data. `Package` must be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A version ending in `~ubuntuNN.NN` (24.04 or 26.04) is a build for that release and goes to its suite only; any other version goes to all suites.
-4. Each `.deb` must be attested by this repository's `attest` reusable workflow, called from the allowlisted workflow file at `refs/tags/<tag>`, on a GitHub-hosted runner: any run of that workflow at that tag counts. The Worker accepts `attest.yml` only at the commits listed in `SIGNER` in `src/provenance.ts`; see [Trusted signer](#trusted-signer).
+4. Each `.deb` must be attested by this repository's `attest` reusable workflow, called from the repository's own release workflow at `refs/tags/<tag>`, on a GitHub-hosted runner: any run of that workflow at that tag counts. The Worker accepts `attest.yml` only at the commits listed in `SIGNER` in `src/provenance.ts`; see [Trusted signer](#trusted-signer).
 5. A job must call `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
 
-The Worker takes the workflow from the token, which must come from a tag push of a file under `.github/workflows/` in the repository itself (`job_workflow_ref` is that file at the tag), and checks each attestation against that same file. The publish job must therefore live in the workflow file that attests, not in a reusable workflow.
+The Worker takes the workflow from the token, which must come from a tag push of a file under `.github/workflows/` in the repository itself (`job_workflow_ref` is that file at the tag), and checks that each attestation's run was started by that same file. The publish job must therefore live in that workflow file itself, not in a reusable workflow; only the attest step is the reusable `attest` workflow.
 
 Attest job, after the jobs that build the packages. They upload the `.deb` files as artifacts of the run and get no `id-token` permission; the `attest` workflow downloads the artifacts whose names match `artifacts` and attests every `.deb` in them. Pin it to a commit that `SIGNER` lists, with the version in a comment:
 
@@ -49,7 +49,7 @@ publish-deb:
     id-token: write      # OIDC token for the publisher
     attestations: read   # fetch the attestations
   steps:
-    - uses: matchory/deb-repository/publish@<sha> # v1.0.0
+    - uses: matchory/deb-repository/publish@<sha> # v2.0.0
       with:
         # Optional; every .deb of the release by default. Leave out builds for releases the repository does not serve:
         # one of them fails the whole request.
