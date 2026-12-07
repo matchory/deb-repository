@@ -1,10 +1,20 @@
-# Deploys the Worker on every push to main. Joins the tailnet (Tailscale OIDC) to reach OpenBao,
+# Deploys the Worker on every push to main that can change it. Joins the tailnet (Tailscale OIDC) to reach OpenBao,
 # reads the Cloudflare token and account id from the repository's own path, then wrangler deploy.
 name: deploy
 
 on:
   push:
     branches: [main]
+    # Skips pushes that touch only files the Worker does not use. A list of exclusions, so a new file deploys by
+    # default; a skipped push loses nothing, since every deploy builds the head of main. The last matching pattern wins.
+    paths:
+      - "**"
+      - "!publish/**"
+      - "!**/*.md"
+      - "!.github/**"
+      - ".github/workflows/deploy.yml"
+      - "!test/**"
+      - "!vitest.config.ts"
 
 permissions: {}
 
