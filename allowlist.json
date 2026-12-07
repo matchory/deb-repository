@@ -1,0 +1,18 @@
+{
+  "producers": [
+    {
+      "repository_id": "1454270496",
+      "repository": "matchory/pam-entra-sudo",
+      "workflow": ".github/workflows/release.yml",
+      "packages": { "pam-entra-sudo": "per-release" }
+    }
+  ],
+  "admins": [
+    {
+      "repository_id": "1484987804",
+      "repository": "matchory/deb-repository",
+      "workflow": ".github/workflows/admin.yml",
+      "environment": "admin"
+    }
+  ]
+}

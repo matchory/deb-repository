@@ -13,9 +13,25 @@ const binaryFixtures = {
 };
 
 export default defineConfig({
-  plugins: [
-    binaryFixtures,
-    cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" } }),
-  ],
-  test: { globalSetup: ["./test/global-setup.ts"] },
+  test: {
+    projects: [
+      {
+        plugins: [binaryFixtures, cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" } })],
+        test: {
+          name: "workers",
+          include: ["test/*.test.ts"],
+          globalSetup: ["./test/global-setup.ts"],
+        },
+      },
+      // Checks that need a process (gpgv), which workerd cannot start.
+      {
+        test: {
+          name: "node",
+          include: ["test/node/*.test.ts"],
+          environment: "node",
+          globalSetup: ["./test/global-setup.ts"],
+        },
+      },
+    ],
+  },
 });

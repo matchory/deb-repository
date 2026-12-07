@@ -1,0 +1,19 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { SUITES } from "../src/deb";
+import worker from "../src/worker";
+import { clearBucket, testEnv, text } from "./helpers";
+
+beforeEach(clearBucket);
+
+describe("scheduled", () => {
+  it("re-signs every suite with a Valid-Until one day after its Date", async () => {
+    await worker.scheduled({} as ScheduledController, testEnv());
+    for (const s of SUITES) {
+      const release = await text(`dists/${s}/Release`);
+      const date = Date.parse(/^Date: (.+)$/m.exec(release)![1]);
+      const validUntil = Date.parse(/^Valid-Until: (.+)$/m.exec(release)![1]);
+      expect(validUntil - date).toBe(24 * 60 * 60 * 1000);
+      expect(Math.abs(date - Date.now())).toBeLessThan(60_000);
+    }
+  });
+});

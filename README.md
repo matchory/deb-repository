@@ -1,0 +1,163 @@
+# deb-publisher
+
+A Cloudflare Worker that publishes a signed apt repository of an organisation's own packages. Reads are static files served from R2 at `https://deb.matchory.net`. Publishes come from producers' release workflows, which call the Worker at `https://publish.deb.matchory.net`. The Worker checks the caller's GitHub OIDC identity against an allowlist, verifies each `.deb`'s build provenance attestation, writes the files and signs the new index.
+
+## Using the repository
+
+```
+deb [signed-by=/etc/apt/keyrings/matchory.asc] https://deb.matchory.net <codename> main
+```
+
+Codenames: `noble` (24.04), `resolute` (26.04). Architectures: `amd64`, `arm64`.
+
+The public key is published at `https://deb.matchory.net/matchory.asc`; save it as `/etc/apt/keyrings/matchory.asc`.
+
+## Publishing from a producer
+
+A release workflow must meet these requirements, after it has built the `.deb` files and published them as release assets:
+
+1. The `.deb` files carry authoritative control data. `Package` must be granted to the repository (see below) and be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A package of kind `per-release` must have a version ending in `~ubuntuNN.NN` (24.04 or 26.04) and goes to that release's suite only. A package of kind `any-release` goes to all suites.
+2. Each `.deb` must be attested with `actions/attest-build-provenance` by the allowlisted workflow file at `refs/tags/<tag>`: any run of that workflow at that tag counts, but the attest step must run in that file itself, not in a reusable workflow.
+3. A job must call `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
+
+The Worker checks that the token's workflow is the one in the allowlist, running from a tag push (`job_workflow_ref` must be that workflow file at the tag). The publish job must therefore live in the allowlisted workflow file itself, not in a reusable workflow.
+
+Attest step, in the job that builds the packages:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+steps:
+  # ... build dist/*.deb ...
+  - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+    with:
+      subject-path: dist/*.deb
+```
+
+Publish job, after the release exists:
+
+```yaml
+publish-deb:
+  needs: release   # the job that publishes the GitHub release
+  runs-on: ubuntu-latest
+  timeout-minutes: 10
+  permissions:
+    contents: read       # download the release assets
+    id-token: write      # OIDC token for the publisher
+    attestations: read   # fetch the attestations
+  steps:
+    - name: Publish to the apt repository
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        set -euo pipefail
+        mkdir debs assets
+        gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir debs
+
+        for deb in debs/*.deb; do
+          name=$(basename "$deb")
+          digest=$(sha256sum "$deb" | cut -d' ' -f1)
+          gh api "repos/$GITHUB_REPOSITORY/attestations/sha256:$digest" \
+            | jq -e --arg name "$name" \
+                'first(.attestations[] | select(.bundle.verificationMaterial.tlogEntries | length > 0) | .bundle)
+                 | {name: $name, bundle: .}' > "assets/$name.json"
+        done
+        jq -s --arg tag "$TAG" '{tag: $tag, assets: .}' assets/*.json > body.json
+
+        token=$(curl --fail-with-body --silent --show-error \
+          -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=deb.matchory.net" | jq -er .value)
+        echo "::add-mask::$token"
+
+        curl --fail-with-body --silent --show-error \
+          -X POST https://publish.deb.matchory.net/v1/publish \
+          -H "Authorization: Bearer $token" \
+          -H "Content-Type: application/json" \
+          --data-binary @body.json
+```
+
+Request body: `{"tag": "v1.2.3", "assets": [{"name": "<file>.deb", "bundle": <Sigstore bundle>}]}`. 1 to 32 assets, names matching `[A-Za-z0-9._+~-]+.deb`, `tag` equal to the tag in the token. Each `.deb` may be up to 32 MiB, all together 48 MiB, and the request body up to 4 MiB. The Worker rejects the whole request if any asset fails; nothing is written then, except when a concurrent publish of the same version wins the race (409): the assets before it stay published. The same version and architecture can be published again only with the same digest (reported as `unchanged`), so a retry is safe.
+
+Success is `200` with `{"results": [{"name", "status": "created" | "unchanged"}]}`. Errors are `{"error": "<message>"}`:
+
+| Status | Meaning | Retry |
+| --- | --- | --- |
+| 400 | Malformed body, invalid or duplicate asset name, too many assets | no |
+| 401 | Missing, invalid or expired token | yes, with a fresh token |
+| 403 | Caller not in the allowlist, tag not matching the token, or a package not granted to the repository | no |
+| 409 | The version already exists with another digest | no; ship a new version |
+| 413 | The request body is over 4 MiB, or a `.deb` or the set of assets is too large | no |
+| 422 | Asset missing from the release, provenance does not verify (see [Sigstore trust root](#sigstore-trust-root) if every attestation fails), malformed `.deb`, version does not match the tag, or the same package, version and architecture twice | no, after fixing the cause; a release that was not yet readable can be retried |
+| 502 | Download from GitHub failed or returned no `Content-Length`, or GitHub's token signing keys could not be fetched | yes |
+
+## Adding a producer
+
+Add an entry to `producers` in `allowlist.json` and open a pull request:
+
+```json
+{
+  "repository_id": "123456789",
+  "repository": "owner/name",
+  "workflow": ".github/workflows/release.yml",
+  "packages": { "my-package": "per-release", "my-other-package": "any-release" }
+}
+```
+
+- `repository_id` is the numeric GitHub repository id (`gh api repos/owner/name --jq .id`); both it and `repository` must match the token.
+- `workflow` is the path of the workflow file that runs the publish job.
+- `packages` maps each package name the repository may publish to `per-release` or `any-release`.
+- Package names match `^[a-z0-9][a-z0-9+.-]+$` (two characters at least), a `(repository_id, workflow)` pair appears once, and a package name belongs to exactly one producer. The file fails to parse otherwise and the Worker will not start.
+- `admins` lists the workflows that may yank and rebuild. An entry needs the same three fields plus `environment`, and is accepted only for a `workflow_dispatch` run on `refs/heads/main` in that environment:
+
+```json
+{
+  "repository_id": "123456789",
+  "repository": "owner/name",
+  "workflow": ".github/workflows/admin.yml",
+  "environment": "admin"
+}
+```
+
+The Worker deploys on every push to `main` from the `production` environment, which needs approval.
+
+## Yanking
+
+A yank hides a version from the package index and rebuilds the affected suites. The file stays in the pool, and the version can never be reused: a publish with another digest is still a 409. Ship the fix as a new version. An unyank makes the version visible again.
+
+Run the `admin` workflow (Actions, "Run workflow", on `main`) and approve the `admin` environment deployment:
+
+- `yank` / `unyank`: `package`, the full `version` (for example `1.2.3~ubuntu24.04`) and `architecture`.
+- `rebuild`: regenerates the indexes of all suites; the other inputs are ignored. Use it if an index was left behind by a failed publish.
+
+Admin endpoints answer 400 for a bad body (including a package name, version or architecture the repository could not hold), 403 for a token that is not an admin token, and 404 when no such record exists (yank). An unknown path is 404 and a non-POST request 405.
+
+## Keys
+
+The repository is signed with an ed25519 key. The primary key is kept offline. A signing subkey is stored as the Worker secret `SIGNING_KEY`, so a compromised Worker exposes the subkey only. Clients trust the primary key, which `matchory.asc` carries along with its current subkeys.
+
+Each `Release` is valid for one day (`Valid-Until`), and a cron trigger rebuilds and re-signs every suite hourly, so a frozen or replayed index goes stale within a day. If the Worker stops re-signing for a day, apt refuses this repository until it signs again; an admin rebuild does that at once.
+
+Rotating the subkey: create a new signing subkey from the offline primary, export the new public key and replace `matchory.asc` with it, then `npx wrangler secret put SIGNING_KEY` with the new subkey. Clients need no change. Rotating the primary key means a new key file that every client has to install.
+
+## Sigstore trust root
+
+`src/trusted_root.json` is a snapshot of Sigstore's public-good trust root (Fulcio certificate authorities, Rekor transparency logs, CT logs) that the Worker verifies attestations against. When Sigstore adds a log or a certificate authority that the snapshot lacks, every publish fails with 422 `attestation does not verify`, even for correct attestations. Refresh it and deploy:
+
+```
+gh attestation trusted-root | head -n 1 | jq . > src/trusted_root.json
+```
+
+`gh` fetches the root through Sigstore's TUF repository, which verifies it; the first line of its output is the public-good root (the second is GitHub's own, which these attestations do not use). Review the diff, run the tests, and open a pull request.
+
+## Development
+
+```
+npm ci
+npm run typecheck
+npm test
+```
+
+The tests need `gpg` and `gpgv` on `PATH`.
