@@ -38,7 +38,7 @@ jobs:
         with:
           oauth-client-id: ${{ vars.TAILSCALE_OIDC_CLIENT_ID }}
           audience: ${{ vars.TAILSCALE_OIDC_AUDIENCE }}
-          tags: tag:ci-deb-repository
+          tags: tag:ci-pipeline-deb-repository
           use-cache: "true"
 
       # Last before wrangler, so only that step sees the values. The action revokes its OpenBao
@@ -46,7 +46,9 @@ jobs:
       - id: openbao
         uses: matchory/openbao-secrets-action@824b022f2b56c9b287a62a56b45c594472ab0a45 # v2.0.0
         env:
-          BAO_ADDR: ${{ vars.BAO_ADDR }}
+          # A secret, not the org variable: this repository's run logs are public, and
+          # secrets are masked in them.
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
         with:
           role: app-secrets
           mount: jwt-github-apps
