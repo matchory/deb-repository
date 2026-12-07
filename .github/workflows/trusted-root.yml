@@ -1,0 +1,59 @@
+# Keeps src/trusted_root.json in step with Sigstore's public-good trust root. A root that lacks a new log or
+# certificate authority fails every publish with 422, so a change opens a pull request instead of waiting for that.
+name: trusted-root
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: trusted-root
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.payload.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # gh verifies the root through Sigstore's TUF repository. The first line is the public-good root; the second is
+      # GitHub's own, which the attestations the Worker accepts do not use.
+      - name: Fetch the trust root
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh attestation trusted-root | head -n 1 | jq . > "$RUNNER_TEMP/trusted_root.json"
+          jq -e '.tlogs | length > 0' "$RUNNER_TEMP/trusted_root.json" > /dev/null
+          mv "$RUNNER_TEMP/trusted_root.json" src/trusted_root.json
+
+      - uses: matchory/.github/actions/prepare-signed-commit@96ab1a83c42791ef1426d07ba0e5a92f743a44f9 # main
+        id: payload
+        with:
+          paths: src/trusted_root.json
+
+  pull-request:
+    needs: fetch
+    if: needs.fetch.outputs.changed == 'true'
+    uses: matchory/.github/.github/workflows/signed-pull-request.yml@96ab1a83c42791ef1426d07ba0e5a92f743a44f9 # main
+    permissions: {}
+    with:
+      app-id: ${{ vars.GH_AUTH_APP_ID }}
+      branch: chore/trusted-root
+      title: Refresh the Sigstore trust root
+      body: |
+        `gh attestation trusted-root` returned a public-good trust root that differs from `src/trusted_root.json`.
+        Review the diff (new or retired Fulcio authorities, Rekor logs, CT logs) and let CI run before merging.
+      allowed-paths: src
+    secrets:
+      app-private-key: ${{ secrets.GH_AUTH_APP_PRIVATE_KEY }}
