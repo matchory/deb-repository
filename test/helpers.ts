@@ -28,6 +28,7 @@ export const REBOOT = "reboot-orchestrator-dpkg_0.1.1_amd64.deb";
 export const bundles: Record<string, unknown> = { [ARM]: armBundle, [AMD]: amdBundle };
 // The identity the fixture attestations were made with.
 export const RELEASE_IDENTITY = { repository: REPO, workflow: ".github/workflows/release.yml", ref: "refs/tags/v0.1.1" };
+export { FIXTURE_SIGNER } from "./signer";
 
 export const testEnv = (): Env => ({
   BUCKET: (env as unknown as { BUCKET: R2Bucket }).BUCKET,

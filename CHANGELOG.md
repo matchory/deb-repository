@@ -4,6 +4,14 @@ Changes to the `publish` action that producers use, in the [Keep a Changelog](ht
 
 ## [Unreleased]
 
+### Added
+
+- The `attest` reusable workflow, `.github/workflows/attest.yml`: attests the `.deb` artifacts of the run that calls it.
+
+### Changed
+
+- The publisher accepts only provenance signed by the `attest` workflow, at a commit it lists, on a GitHub-hosted runner. Attestations that a producer's own workflow signs with `actions/attest-build-provenance` are refused. Call `attest` after the build jobs instead.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

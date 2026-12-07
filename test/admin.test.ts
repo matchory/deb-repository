@@ -19,6 +19,14 @@ import {
   text,
 } from "./helpers";
 
+// The fixtures were signed by pam-entra-sudo's release workflow, which the publisher refuses as a signer. From
+// ./signer, not ./helpers: helpers loads the Worker, which waits for this mock.
+vi.mock("../src/provenance", async (original) => {
+  const real = await original<typeof import("../src/provenance")>();
+  const { FIXTURE_SIGNER } = await import("./signer");
+  return { ...real, verifyProvenance: (...a: Parameters<typeof real.verifyProvenance>) => real.verifyProvenance(a[0], a[1], a[2], FIXTURE_SIGNER) };
+});
+
 async function publishArm(): Promise<Response> {
   const stub = stubFetch("v0.1.1", { [ARM]: deb(ARM) });
   const token = await mint(producerClaims());
