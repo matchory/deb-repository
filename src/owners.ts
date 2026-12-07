@@ -24,18 +24,38 @@ async function readOwner(env: Env, pkg: string): Promise<Owner | null> {
   return raw as Owner;
 }
 
-async function inUbuntu(deps: Deps, pkg: string): Promise<boolean> {
-  const unavailable = () => new HttpError(502, `could not check ${pkg} against Ubuntu's archive, retry`);
-  let res: Response;
+// Launchpad answers in well under a second, but now and then not at all: each attempt gets a time limit, and a failed
+// one is tried again after a pause. Named, since many Workers share Cloudflare's addresses.
+const LOOKUP_ATTEMPTS = 3;
+const LOOKUP_TIMEOUT_MS = 10_000;
+const LOOKUP_PAUSE_MS = 500;
+const USER_AGENT = "deb-publisher (https://deb.matchory.net)";
+
+// The entries Launchpad lists for `pkg`, or null when it gave no usable answer.
+async function lookUp(deps: Deps, pkg: string): Promise<unknown[] | null> {
   try {
-    res = await deps.fetch(launchpad(pkg), { headers: { accept: "application/json" } });
+    const res = await deps.fetch(launchpad(pkg), {
+      headers: { accept: "application/json", "user-agent": USER_AGENT },
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const body: unknown = await res.json();
+    return isObject(body) && Array.isArray(body.entries) ? body.entries : null;
   } catch {
-    throw unavailable();
+    return null;
   }
-  if (!res.ok) throw unavailable();
-  const body: unknown = await res.json().catch(() => null);
-  if (!isObject(body) || !Array.isArray(body.entries)) throw unavailable();
-  return body.entries.length > 0;
+}
+
+async function inUbuntu(deps: Deps, pkg: string): Promise<boolean> {
+  for (let attempt = 1; attempt <= LOOKUP_ATTEMPTS; attempt++) {
+    const entries = await lookUp(deps, pkg);
+    if (entries) return entries.length > 0;
+    if (attempt < LOOKUP_ATTEMPTS) await new Promise((r) => setTimeout(r, LOOKUP_PAUSE_MS * attempt));
+  }
+  throw new HttpError(502, `could not check ${pkg} against Ubuntu's archive, retry`);
 }
 
 // A repository publishes packages named after it: the name itself (matchory/crawl-signer publishes crawl-signer) or
