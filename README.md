@@ -36,7 +36,7 @@ steps:
       subject-path: dist/*.deb
 ```
 
-Publish job, after the release exists. The `publish` action of this repository sends every `.deb` of the release with its attestation; pin it to a commit SHA:
+Publish job, after the release exists. The `publish` action of this repository sends every `.deb` of the release with its attestation. Pin it to the commit SHA of a [release](https://github.com/matchory/deb-repository/releases), with the version in a comment, so Dependabot can propose updates:
 
 ```yaml
 publish-deb:
@@ -48,7 +48,7 @@ publish-deb:
     id-token: write      # OIDC token for the publisher
     attestations: read   # fetch the attestations
   steps:
-    - uses: matchory/deb-repository/publish@<sha>
+    - uses: matchory/deb-repository/publish@<sha> # v1.0.0
 ```
 
 The action runs as a step of this job, so the token still names the allowlisted workflow. It fails the job on any non-200 answer and prints the publisher's error; its `results` output holds the results array. `publish/action.yml` shows the requests it makes, if a producer needs to make them another way.
@@ -123,6 +123,21 @@ The suites are the entries of `SUITE_FOR_RELEASE` in `src/deb.ts`.
 Adding a release (for example `"28.04": "<codename>"`): add the entry, update the codenames under [Using the repository](#using-the-repository), and deploy. The next hourly run, or an admin `rebuild`, writes empty signed indexes for the new suite, so `apt-get update` works there before any package is published. Producers then ship `~ubuntu28.04` builds of their `per-release` packages. An `any-release` package reaches the new suite with its next version only: a record keeps the suites it was first published to, and publishing the same version again changes nothing.
 
 Retiring a release: do not just remove its entry. Every stored record that names the suite would then fail to load, and every rebuild and publish would fail with it. Retiring needs a code change that keeps such records valid while no longer building the suite. Remove the `apt` source from the fleet first: once the Worker stops re-signing a suite, apt refuses it a day later.
+
+## Releases
+
+Version tags release the `publish` action. The Worker does not follow them: it deploys on every push to `main`, after the `production` approval.
+
+The version follows semver for producers: a major version for a change a producer has to act on (an input, the request the action sends, a requirement on the release), a minor version for a new capability, a patch version for a fix.
+
+To release, tag a commit of `main` with a signed tag and push it:
+
+```
+git tag -s v1.2.3 -m v1.2.3 <commit>
+git push origin v1.2.3
+```
+
+The `release` workflow checks the tag's form and that the commit is on `main`, then publishes the release with generated notes. Only the Infrastructure team can create `v*` tags. Releases are immutable, and a `v*` tag can be neither moved nor deleted, so a published version always names the same code.
 
 ## Sigstore trust root
 
