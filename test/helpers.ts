@@ -174,21 +174,30 @@ export const mint = (claims: Record<string, unknown>) =>
     .sign(pair.privateKey);
 
 // Serves `files` only at the release download URL of `tag`, and Launchpad's binary lookup, which finds the names in
-// `ubuntu` (or answers `launchpadStatus`); any other URL fails the test. `calls` holds the downloads, `lookups` the
-// names looked up.
+// `ubuntu` (or answers `launchpadStatus`, for every lookup or for the first `launchpadFailures`); any other URL fails
+// the test. `calls` holds the downloads, `lookups` the names looked up, `lookupHeaders` their request headers.
 export function stubFetch(
   tag: string,
   files: Record<string, Uint8Array>,
-  opts: { ubuntu?: string[]; launchpadStatus?: number; repository?: string; signerStatus?: number } = {},
+  opts: {
+    ubuntu?: string[];
+    launchpadStatus?: number;
+    launchpadFailures?: number;
+    repository?: string;
+    signerStatus?: number;
+  } = {},
 ) {
   const calls: string[] = [];
   const lookups: string[] = [];
-  const fetch = (async (input: RequestInfo | URL) => {
+  const lookupHeaders: Headers[] = [];
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.startsWith("https://api.launchpad.net/")) {
       const name = new URL(url).searchParams.get("binary_name") ?? "";
       lookups.push(name);
-      if (opts.launchpadStatus) return new Response("unavailable", { status: opts.launchpadStatus });
+      lookupHeaders.push(new Headers(init?.headers));
+      const failing = opts.launchpadFailures === undefined || lookups.length <= opts.launchpadFailures;
+      if (opts.launchpadStatus && failing) return new Response("unavailable", { status: opts.launchpadStatus });
       return Response.json({ total_size: 0, entries: (opts.ubuntu ?? []).includes(name) ? [{ binary_package_name: name }] : [] });
     }
     if (url.startsWith("https://raw.githubusercontent.com/")) return signerFetch(opts.signerStatus)(url);
@@ -199,7 +208,7 @@ export function stubFetch(
     if (!body) return new Response("not found", { status: 404 });
     return new Response(body, { headers: { "content-length": String(body.length) } });
   }) as typeof globalThis.fetch;
-  return { fetch, calls, lookups };
+  return { fetch, calls, lookups, lookupHeaders };
 }
 
 export const deps = (fetch: typeof globalThis.fetch): Deps => ({

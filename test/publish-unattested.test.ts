@@ -84,10 +84,23 @@ describe("package names", () => {
     expect(await bucketKeys()).toEqual([]);
   });
 
-  it("answers 502 when Launchpad cannot answer, nothing written", async () => {
-    const { res } = await publishReboot({ launchpadStatus: 503 });
+  it("answers 502 when Launchpad cannot answer three times, nothing written", async () => {
+    const { res, lookups } = await publishReboot({ launchpadStatus: 503 });
     expect(res.status).toBe(502);
+    expect(lookups).toEqual([REBOOT_PKG, REBOOT_PKG, REBOOT_PKG]);
     expect(await bucketKeys()).toEqual([]);
+  });
+
+  it("retries a lookup Launchpad failed, and names the publisher in it", async () => {
+    const stub = stubFetch("v0.1.1", { [REBOOT]: deb(REBOOT) }, { repository: REBOOT_REPO, launchpadStatus: 503, launchpadFailures: 2 });
+    const res = await call(
+      "/v1/publish",
+      { tag: "v0.1.1", assets: [{ name: REBOOT, bundle: bundles[ARM] }] },
+      { token: await mint(producerClaims("v0.1.1", REBOOT_REPO, "1111")), fetch: stub.fetch },
+    );
+    expect(res.status).toBe(200);
+    expect(stub.lookups).toHaveLength(3);
+    expect(stub.lookupHeaders[0].get("user-agent")).toMatch(/^deb-publisher /);
   });
 
   it("takes the owner of a package published before owners were recorded from its records", async () => {
