@@ -19,9 +19,21 @@ const verifier = new Verifier(toTrustMaterial(TrustedRoot.fromJSON(trustedRoot))
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
+// The trusted signer: this repository's reusable attest workflow, at the commits listed here. Build steps of a producer's
+// workflow never hold the signing identity, so they cannot forge provenance (SLSA Build L3). A commit is listed only
+// once it is on main: a v* tag can name any commit. Add a release's commit when it is published; remove one once no
+// producer calls it.
+export type Signer = { workflow: string; digests: readonly string[] };
+export const SIGNER: Signer = {
+  workflow: "matchory/deb-repository/.github/workflows/attest.yml",
+  digests: [],
+};
+
 // Fulcio's v2 extensions hold a DER UTF8String; the verifier compares those bytes exactly.
-const BUILD_CONFIG_URI = [1, 3, 6, 1, 4, 1, 57264, 1, 18];
+const BUILD_SIGNER_DIGEST = [1, 3, 6, 1, 4, 1, 57264, 1, 10];
+const RUNNER_ENVIRONMENT = [1, 3, 6, 1, 4, 1, 57264, 1, 11];
 const SOURCE_REPOSITORY_URI = [1, 3, 6, 1, 4, 1, 57264, 1, 12];
+const BUILD_CONFIG_URI = [1, 3, 6, 1, 4, 1, 57264, 1, 18];
 
 function derUtf8(s: string): Buffer {
   const bytes = Buffer.from(s, "utf8");
@@ -34,24 +46,32 @@ export async function verifyProvenance(
   bundle: unknown,
   sha256: string,
   expect: { repository: string; workflow: string; ref: string },
+  signer: Signer = SIGNER,
 ): Promise<void> {
-  const san = `https://github.com/${expect.repository}/${expect.workflow}@${expect.ref}`;
+  const buildConfig = `https://github.com/${expect.repository}/${expect.workflow}@${expect.ref}`;
   let payload: Buffer;
   try {
     const parsed = bundleFromJSON(bundle);
     if (parsed.content.$case !== "dsseEnvelope") throw new Error("bundle is not a DSSE attestation");
     const envelope = parsed.content.dsseEnvelope;
     if (envelope.payloadType !== IN_TOTO_PAYLOAD) throw new Error(`unexpected payload type ${envelope.payloadType}`);
-    // Checks signature, Fulcio chain, transparency log entry and the certificate identity. The policy's SAN is
-    // matched as a regular expression, hence anchored and escaped; issuer and OIDs match exactly.
-    verifier.verify(toSignedEntity(parsed), {
-      subjectAlternativeName: new RegExp(`^${escapeRegExp(san)}$`),
+    // Checks signature, Fulcio chain, transparency log entry and the certificate identity. The SAN names the signing
+    // workflow at the ref the producer called it by, and is matched as a regular expression, hence anchored and
+    // escaped; the commit behind that ref is checked below. Issuer and OIDs match exactly: the producer's workflow at
+    // the tag started the run, on a GitHub-hosted runner.
+    const { identity } = verifier.verify(toSignedEntity(parsed), {
+      subjectAlternativeName: new RegExp(`^${escapeRegExp(`https://github.com/${signer.workflow}@`)}.+$`),
       extensions: { issuer: ISSUER },
       oids: [
-        { oid: { id: BUILD_CONFIG_URI }, value: derUtf8(san) },
+        { oid: { id: BUILD_CONFIG_URI }, value: derUtf8(buildConfig) },
         { oid: { id: SOURCE_REPOSITORY_URI }, value: derUtf8(`https://github.com/${expect.repository}`) },
+        { oid: { id: RUNNER_ENVIRONMENT }, value: derUtf8("github-hosted") },
       ],
     });
+    const digest = identity?.oids?.find((o) => o.oid?.id.join(".") === BUILD_SIGNER_DIGEST.join("."))?.value;
+    if (!digest || !signer.digests.some((d) => derUtf8(d).equals(digest))) {
+      throw new Error(`signed by ${signer.workflow} at a commit the publisher does not accept`);
+    }
     payload = envelope.payload;
   } catch (e) {
     throw new ProvenanceError(`attestation does not verify: ${(e as Error).message}`);

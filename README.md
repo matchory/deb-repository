@@ -17,23 +17,22 @@ The public key is published at `https://deb.matchory.net/matchory.asc`; save it 
 A release workflow must meet these requirements, after it has built the `.deb` files and published them as release assets:
 
 1. The `.deb` files carry authoritative control data. `Package` must be granted to the repository (see below) and be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A package of kind `per-release` must have a version ending in `~ubuntuNN.NN` (24.04 or 26.04) and goes to that release's suite only. A package of kind `any-release` goes to all suites.
-2. Each `.deb` must be attested with `actions/attest-build-provenance` by the allowlisted workflow file at `refs/tags/<tag>`: any run of that workflow at that tag counts, but the attest step must run in that file itself, not in a reusable workflow.
+2. Each `.deb` must be attested by this repository's `attest` reusable workflow, called from the allowlisted workflow file at `refs/tags/<tag>`, on a GitHub-hosted runner: any run of that workflow at that tag counts. The Worker accepts `attest.yml` only at the commits listed in `SIGNER` in `src/provenance.ts`; see [Trusted signer](#trusted-signer).
 3. A job must call `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
 
 The Worker checks that the token's workflow is the one in the allowlist, running from a tag push (`job_workflow_ref` must be that workflow file at the tag). The publish job must therefore live in the allowlisted workflow file itself, not in a reusable workflow.
 
-Attest step, in the job that builds the packages:
+Attest job, after the jobs that build the packages. They upload the `.deb` files as artifacts of the run and get no `id-token` permission; the `attest` workflow downloads the artifacts whose names match `artifacts` and attests every `.deb` in them. Pin it to a commit that `SIGNER` lists, with the version in a comment:
 
 ```yaml
-permissions:
-  contents: read
-  id-token: write
-  attestations: write
-steps:
-  # ... build dist/*.deb ...
-  - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-    with:
-      subject-path: dist/*.deb
+attest:
+  needs: build
+  permissions:
+    id-token: write
+    attestations: write
+  uses: matchory/deb-repository/.github/workflows/attest.yml@<sha> # vX.Y.Z
+  with:
+    artifacts: deb-*
 ```
 
 Publish job, after the release exists. The `publish` action of this repository sends every `.deb` of the release with its attestation. Pin it to the commit SHA of a [release](https://github.com/matchory/deb-repository/releases), with the version in a comment, so Dependabot can propose updates:
@@ -145,6 +144,12 @@ To release:
 3. The `release` workflow checks that the tag has the form `vMAJOR.MINOR.PATCH` and that its commit is on `main`, then sets the release's title to the tag and its notes to the version's section of `CHANGELOG.md` at that commit.
 
 If the workflow fails, its log names the cause, and the release keeps its notes. Releases are immutable: a published version's tag can be neither moved nor deleted, and only the Infrastructure team can create `v*` tags. Fix a broken release by publishing the next version.
+
+## Trusted signer
+
+The Worker accepts provenance signed by `.github/workflows/attest.yml` of this repository only. That workflow runs nothing from the producer: the build steps that make a `.deb` never hold the identity that signs its provenance, so a compromised build cannot forge it (SLSA Build L3). The certificate must also name the producer's workflow at the tag as the run's workflow, and a GitHub-hosted runner.
+
+The Worker trusts `attest.yml` at the commits in `SIGNER.digests` in `src/provenance.ts`, not at a tag: a `v*` tag can be created on any commit, while a commit gets into that list only through a reviewed pull request. After a release whose `attest.yml` producers should use, open a pull request that adds the release's commit, and merge it before producers move to that release: until it is deployed, their publishes fail with 422 `at a commit the publisher does not accept`. Remove a commit once no producer calls it.
 
 ## Sigstore trust root
 

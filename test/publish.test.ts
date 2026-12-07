@@ -25,6 +25,14 @@ import {
   wrapBucket,
 } from "./helpers";
 
+// The fixtures were signed by pam-entra-sudo's release workflow, which the publisher refuses as a signer. Not imported
+// from helpers: helpers loads the Worker, which waits for this mock.
+vi.mock("../src/provenance", async (original) => {
+  const real = await original<typeof import("../src/provenance")>();
+  const signer = { workflow: "matchory/pam-entra-sudo/.github/workflows/release.yml", digests: ["11ba65631350d22712cc4fc75019c0cbb0bbbc36"] };
+  return { ...real, verifyProvenance: (...a: Parameters<typeof real.verifyProvenance>) => real.verifyProvenance(a[0], a[1], a[2], signer) };
+});
+
 const url = (tag: string, name: string) => `https://github.com/${REPO}/releases/download/${tag}/${name}`;
 const asset = (name: string, bundle: unknown = bundles[name] ?? bundles[ARM]) => ({ name, bundle });
 const fixtures = { [ARM]: deb(ARM), [AMD]: deb(AMD) };
