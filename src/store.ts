@@ -35,6 +35,12 @@ export class NotFoundError extends Error {
 const PACKAGES_PREFIX = "state/packages/";
 const MAX_ATTEMPTS = 5;
 
+// deb.matchory.net serves the bucket through Cloudflare, which caches some extensions (.gz, .deb) by default. A file
+// whose key names its content may be cached for good; any other must not be, or a client gets an index that no
+// longer matches the InRelease.
+export const IMMUTABLE: R2HTTPMetadata = { cacheControl: "public, max-age=31536000, immutable" };
+export const MUTABLE: R2HTTPMetadata = { cacheControl: "no-cache" };
+
 // Content-addressed, so a publish that loses the record race never overwrites the bytes the index points at.
 export function poolKey(pkg: string, version: string, arch: Arch, sha256: string): string {
   const prefix = pkg.startsWith("lib") && pkg.length > 3 ? pkg.slice(0, 4) : pkg.slice(0, 1);
@@ -132,7 +138,7 @@ export async function putPackage(
       if (existing.sha256 === rec.sha256) return { status: "unchanged", record: existing };
       throw new ConflictError(`${rec.package} ${rec.version} ${rec.architecture} already exists with another digest`);
     }
-    if (!pooled) await env.BUCKET.put(rec.filename, body);
+    if (!pooled) await env.BUCKET.put(rec.filename, body, { httpMetadata: IMMUTABLE });
     pooled = true;
     if (await writePackage(env, rec.package, [...(current?.records ?? []), rec], current?.etag)) {
       return { status: "created", record: rec };

@@ -291,3 +291,25 @@ describe("pruneByHash", () => {
     expect(await e.BUCKET.head(STRAY)).not.toBeNull();
   });
 });
+
+describe("Cache-Control", () => {
+  // deb.matchory.net serves the bucket through Cloudflare, which caches .gz and .deb by default: a cached Packages.gz
+  // outlives the index it belongs to.
+  it("lets nothing cache the files that change, and everything cache the content-addressed ones", async () => {
+    const r = await publish("one", "1.0");
+    await rebuild(e, SUITES);
+    const all = (await e.BUCKET.list({ include: ["httpMetadata"] })).objects;
+    const byKey = new Map(all.map((o) => [o.key, o.httpMetadata?.cacheControl]));
+
+    expect(byKey.get(r.filename)).toBe("public, max-age=31536000, immutable");
+    for (const s of SUITES) {
+      for (const f of ["InRelease", "Release", "Release.gpg"]) expect(byKey.get(`dists/${s}/${f}`)).toBe("no-cache");
+      for (const a of ARCHS) {
+        for (const f of ["Packages", "Packages.gz"]) expect(byKey.get(`dists/${s}/main/binary-${a}/${f}`)).toBe("no-cache");
+      }
+    }
+    const byHash = all.filter((o) => o.key.includes("/by-hash/"));
+    expect(byHash.length).toBeGreaterThan(0);
+    for (const o of byHash) expect(o.httpMetadata?.cacheControl).toBe("public, max-age=31536000, immutable");
+  });
+});
