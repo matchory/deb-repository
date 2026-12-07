@@ -26,7 +26,9 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 export type Signer = { workflow: string; digests: readonly string[] };
 export const SIGNER: Signer = {
   workflow: "matchory/deb-repository/.github/workflows/attest.yml",
-  digests: [],
+  digests: [
+    "873752a3ed715dfb1774dcc8c3e34d295996d79a", // v2.0.0
+  ],
 };
 
 // Fulcio's v2 extensions hold a DER UTF8String; the verifier compares those bytes exactly.
