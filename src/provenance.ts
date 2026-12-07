@@ -2,6 +2,7 @@ import { bundleFromJSON } from "@sigstore/bundle";
 import { TrustedRoot } from "@sigstore/protobuf-specs";
 import { Verifier, toSignedEntity, toTrustMaterial } from "@sigstore/verify";
 import { sha256Hex } from "./bytes";
+import { readCapped } from "./http";
 import { ISSUER } from "./oidc";
 import trustedRoot from "./trusted_root.json";
 
@@ -43,6 +44,7 @@ export const SIGNER: Signer = {
   workflow: "matchory/deb-repository/.github/workflows/attest.yml",
   contents: [
     "63cfbd138a80722e98f5d9d4903077a775c6edc0581bfa1435c91406eff4cc74", // v2.0.0
+    "226c742d146c73dc5126ecda9d2569109ed962975607e154c2177805b6a81f6d", // header names trust by contents
   ],
 };
 
@@ -66,6 +68,9 @@ function signerCommit(value: Buffer | undefined): string {
   return commit;
 }
 
+// A workflow file is a few KiB; the producer picks the commit, so the size is capped.
+const MAX_SIGNER_BYTES = 64 * 1024;
+
 // SHA-256 of the signing workflow's file at a commit, by raw URL. Cached per fetch function: one per isolate in the
 // Worker, one per stub in tests. Only successes are kept; a commit's contents never change.
 const signerHashes = new WeakMap<typeof fetch, Map<string, string>>();
@@ -84,11 +89,18 @@ async function signerHash(fetcher: typeof fetch, workflow: string, commit: strin
   } catch {
     throw unavailable();
   }
-  if (res.status !== 200) throw unavailable();
+  if (res.status !== 200) {
+    await res.body?.cancel().catch(() => {});
+    // The commit exists (the certificate names it), so a 404 lasts: no file there, or the commit is gone.
+    if (res.status === 404) throw new ProvenanceError(`${workflow} does not exist at ${commit}`);
+    throw unavailable();
+  }
+  const tooLarge = () => new ProvenanceError(`${workflow} at ${commit} exceeds ${MAX_SIGNER_BYTES} bytes`);
   let hash: string;
   try {
-    hash = await sha256Hex(new Uint8Array(await res.arrayBuffer()));
-  } catch {
+    hash = await sha256Hex(await readCapped(res.body, MAX_SIGNER_BYTES, tooLarge));
+  } catch (e) {
+    if (e instanceof ProvenanceError) throw e;
     throw unavailable();
   }
   cache.set(url, hash);
@@ -129,11 +141,6 @@ export async function verifyProvenance(
     throw new ProvenanceError(`attestation does not verify: ${(e as Error).message}`);
   }
 
-  const hash = await signerHash(deps.fetch, signer.workflow, commit);
-  if (!signer.contents.includes(hash)) {
-    throw new ProvenanceError(`signed by ${signer.workflow} at ${commit}, a version the publisher does not accept (SHA-256 ${hash})`);
-  }
-
   // Verifier does not bind a DSSE bundle to artifact bytes: the statement's subjects must name the digest.
   let statement: { _type?: unknown; predicateType?: unknown; subject?: unknown };
   try {
@@ -146,4 +153,10 @@ export async function verifyProvenance(
   const subjects = Array.isArray(statement.subject) ? statement.subject : [];
   const covered = subjects.some((s) => (s as { digest?: { sha256?: unknown } })?.digest?.sha256 === sha256);
   if (!covered) throw new ProvenanceError(`attestation does not cover digest ${sha256}`);
+
+  // Last: the only check that needs the network, so a bundle that fails a local check gets its final 422.
+  const hash = await signerHash(deps.fetch, signer.workflow, commit);
+  if (!signer.contents.includes(hash)) {
+    throw new ProvenanceError(`signed by ${signer.workflow} at ${commit}, a version the publisher does not accept (SHA-256 ${hash})`);
+  }
 }

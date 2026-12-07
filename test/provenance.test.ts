@@ -36,8 +36,23 @@ describe("verifyProvenance", () => {
     await expect(p).rejects.toThrow(/at 11ba65631350d22712cc4fc75019c0cbb0bbbc36, a version the publisher does not accept/);
   });
 
+  it("refuses a signing workflow file that does not exist at the commit, or is too large", async () => {
+    const p = verify(bundles[ARM], ARM_SHA, RELEASE_IDENTITY, FIXTURE_SIGNER, signerFetch(404));
+    await expect(p).rejects.toBeInstanceOf(ProvenanceError);
+    await expect(p).rejects.toThrow(/does not exist at 11ba6563/);
+    const huge = (async () => new Response(new Uint8Array(64 * 1024 + 1))) as typeof globalThis.fetch;
+    const q = verify(bundles[ARM], ARM_SHA, RELEASE_IDENTITY, FIXTURE_SIGNER, huge);
+    await expect(q).rejects.toBeInstanceOf(ProvenanceError);
+    await expect(q).rejects.toThrow(/exceeds 65536 bytes/);
+  });
+
+  it("runs every local check before reading the signing workflow", async () => {
+    const p = verify(bundles[ARM], "0".repeat(64), RELEASE_IDENTITY, FIXTURE_SIGNER, signerFetch(503));
+    await expect(p).rejects.toThrow(/does not cover digest/);
+  });
+
   it("reports an unreadable signing workflow as retryable, not as bad provenance", async () => {
-    for (const status of [404, 500]) {
+    for (const status of [429, 500, 503]) {
       const p = verify(bundles[ARM], ARM_SHA, RELEASE_IDENTITY, FIXTURE_SIGNER, signerFetch(status));
       await expect(p, String(status)).rejects.toBeInstanceOf(SignerUnavailableError);
     }
