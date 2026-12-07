@@ -1,7 +1,9 @@
 # The trusted signer for packages published to deb.matchory.net. A producer's release workflow calls it once its build
 # jobs have uploaded the .deb files as artifacts; it attests them and runs nothing else. Build steps never hold the
 # signing identity, so they cannot forge provenance (SLSA Build L3). The publisher accepts provenance signed by this
-# workflow only, at the commits listed in src/provenance.ts.
+# workflow only, in the versions whose SHA-256 src/provenance.ts lists: any change to this file, comments included,
+# lists its new hash there. Keep it free of local actions and of reads of this repository's files, or trust by
+# contents no longer holds.
 #
 #   attest:
 #     needs: build

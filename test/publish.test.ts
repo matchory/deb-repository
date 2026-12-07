@@ -28,7 +28,7 @@ import {
 vi.mock("../src/provenance", async (original) => {
   const real = await original<typeof import("../src/provenance")>();
   const { FIXTURE_SIGNER } = await import("./signer");
-  return { ...real, verifyProvenance: (...a: Parameters<typeof real.verifyProvenance>) => real.verifyProvenance(a[0], a[1], a[2], FIXTURE_SIGNER) };
+  return { ...real, verifyProvenance: (...a: Parameters<typeof real.verifyProvenance>) => real.verifyProvenance(a[0], a[1], a[2], a[3], FIXTURE_SIGNER) };
 });
 
 const url = (tag: string, name: string) => `https://github.com/${REPO}/releases/download/${tag}/${name}`;
@@ -229,6 +229,14 @@ describe("POST /v1/publish", () => {
       expect(res.status, `${claimed} vs ${actual}`).toBe(422);
       expect(((await res.json()) as { error: string }).error).toMatch(/Content-Length/);
     }
+  });
+
+  it("answers 502 when the signing workflow's file cannot be read, and writes nothing", async () => {
+    const stub = stubFetch("v0.1.1", fixtures, { signerStatus: 503 });
+    const res = await call("/v1/publish", { tag: "v0.1.1", assets: [asset(ARM)] }, { token: await mint(producerClaims()), fetch: stub.fetch });
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: string }).error).toMatch(/could not read .*release\.yml at 11ba6563.*, retry/);
+    expect(await bucketKeys()).toEqual([]);
   });
 
   it("refuses a response without Content-Length: 502", async () => {
