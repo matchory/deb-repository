@@ -8,5 +8,7 @@
   "triggers": { "crons": ["0 * * * *"] },
   // Keeps the request log lines (who published or yanked what, and the outcome) beyond a live `wrangler tail`.
   "observability": { "enabled": true },
-  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "deb-matchory-net" }]
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "deb-matchory-net" }],
+  // The index page's template (src/index.html), imported as a string.
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }]
 }

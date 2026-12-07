@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, inject, it } from "vitest";
 import { SUITES } from "../src/deb";
 import { rebuild } from "../src/indexes";
-import { buildIndexPage, keyInfo, type KeyInfo } from "../src/page";
+import { buildIndexPage, keyInfo, render, type KeyInfo } from "../src/page";
 import { putPackage, type PackageRecord } from "../src/store";
 import { clearBucket, record, testEnv, text } from "./helpers";
 
@@ -95,5 +95,23 @@ describe("rebuild", () => {
     expect(page?.httpMetadata?.contentType).toBe("text/html; charset=utf-8");
     expect(page?.httpMetadata?.cacheControl).toBe("no-cache");
     expect(await text("index.html")).toContain('<tr id="tool">');
+  });
+});
+
+describe("render", () => {
+  it("escapes {{text}} and inserts {{{html}}} as it is", () => {
+    expect(render("<p>{{a}}</p>{{{b}}}", { a: "<x> & \"y\"" }, { b: "<em>ok</em>" })).toBe(
+      "<p>&lt;x&gt; &amp; &quot;y&quot;</p><em>ok</em>",
+    );
+  });
+
+  it("does not expand placeholders inside a value", () => {
+    expect(render("{{a}}|{{{b}}}", { a: "{{b}}" }, { b: "{{a}}" })).toBe("{{b}}|{{a}}");
+  });
+
+  it("refuses a placeholder nothing fills, and a value nothing uses", () => {
+    expect(() => render("{{a}} {{missing}}", { a: "x" }, {})).toThrow(/nothing fills \{\{missing\}\}/);
+    expect(() => render("{{{a}}}", { a: "x" }, {})).toThrow(/nothing fills \{\{\{a\}\}\}/);
+    expect(() => render("{{a}}", { a: "x", extra: "y" }, {})).toThrow(/extra is filled but never used/);
   });
 });
