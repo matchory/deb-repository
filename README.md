@@ -1,6 +1,6 @@
 # deb-publisher
 
-A Cloudflare Worker that publishes a signed apt repository of an organisation's own packages. Reads are static files served from R2 at `https://deb.matchory.net`. Publishes come from producers' release workflows, which call the Worker at `https://publish.deb.matchory.net`. The Worker checks the caller's GitHub OIDC identity against an allowlist, verifies each `.deb`'s build provenance attestation, writes the files and signs the new index.
+A Cloudflare Worker that publishes a signed apt repository of an organisation's own packages. Reads are static files served from R2 at `https://deb.matchory.net`. Publishes come from producers' release workflows, which call the Worker at `https://publish.deb.matchory.net`. The Worker checks the caller's GitHub OIDC identity, verifies each `.deb`'s build provenance attestation, writes the files and signs the new index.
 
 ## Using the repository
 
@@ -16,11 +16,12 @@ The public key is published at `https://deb.matchory.net/matchory.asc`; save it 
 
 A release workflow must meet these requirements, after it has built the `.deb` files and published them as release assets:
 
-1. The `.deb` files carry authoritative control data. `Package` must be granted to the repository (see below) and be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A package of kind `per-release` must have a version ending in `~ubuntuNN.NN` (24.04 or 26.04) and goes to that release's suite only. A package of kind `any-release` goes to all suites.
-2. Each `.deb` must be attested with `actions/attest-build-provenance` by the allowlisted workflow file at `refs/tags/<tag>`: any run of that workflow at that tag counts, but the attest step must run in that file itself, not in a reusable workflow.
-3. A job must call `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
+1. The repository is a public repository of the matchory organization. No registration is needed: see [Package names](#package-names) for which packages it may publish.
+2. The `.deb` files carry authoritative control data. `Package` must be at least two characters long (Debian policy), and the upstream part of `Version` (epoch, Debian revision and everything from the first `~` removed) must equal the tag without the leading `v`. Tags must look like `vMAJOR.MINOR.PATCH`. A version ending in `~ubuntuNN.NN` (24.04 or 26.04) is a build for that release and goes to its suite only; any other version goes to all suites.
+3. Each `.deb` must be attested with `actions/attest-build-provenance` by the workflow file that publishes it, at `refs/tags/<tag>`: any run of that workflow at that tag counts, but the attest step must run in that file itself, not in a reusable workflow.
+4. A job must call `POST /v1/publish` with a GitHub OIDC token for audience `deb.matchory.net`. The Worker downloads the assets itself from the release (`https://github.com/<repository>/releases/download/<tag>/<name>`), so the release must be published and readable without credentials.
 
-The Worker checks that the token's workflow is the one in the allowlist, running from a tag push (`job_workflow_ref` must be that workflow file at the tag). The publish job must therefore live in the allowlisted workflow file itself, not in a reusable workflow.
+The Worker takes the workflow from the token, which must come from a tag push of a file under `.github/workflows/` in the repository itself (`job_workflow_ref` is that file at the tag), and checks each attestation against that same file. The publish job must therefore live in the workflow file that attests, not in a reusable workflow.
 
 Attest step, in the job that builds the packages:
 
@@ -57,7 +58,7 @@ publish-deb:
           *.ubuntu26.04_*.deb
 ```
 
-The action runs as a step of this job, so the token still names the allowlisted workflow. It fails the job on any non-200 answer and prints the publisher's error; its `results` output holds the results array. `publish/action.yml` shows the requests it makes, if a producer needs to make them another way.
+The action runs as a step of this job, so the token still names this workflow. It fails the job on any non-200 answer and prints the publisher's error; its `results` output holds the results array. `publish/action.yml` shows the requests it makes, if a producer needs to make them another way.
 
 Request body: `{"tag": "v1.2.3", "assets": [{"name": "<file>.deb", "bundle": <Sigstore bundle>}]}`. 1 to 32 assets, names matching `[A-Za-z0-9._+~-]+.deb`, `tag` equal to the tag in the token. Each `.deb` may be up to 32 MiB, all together 48 MiB, and the request body up to 4 MiB. The Worker rejects the whole request if any asset fails; nothing is written then, except when a concurrent publish of the same version wins the race (409): the assets before it stay published. The same version and architecture can be published again only with the same digest (reported as `unchanged`), so a retry is safe.
 
@@ -67,41 +68,25 @@ Success is `200` with `{"results": [{"name", "status": "created" | "unchanged"}]
 | --- | --- | --- |
 | 400 | Malformed body, invalid or duplicate asset name, too many assets | no |
 | 401 | Missing, invalid or expired token | yes, with a fresh token |
-| 403 | Caller not in the allowlist, tag not matching the token, or a package not granted to the repository | no |
+| 403 | Token not from a public repository of the organization at a version tag, tag not matching the token, a package another repository owns, or a new name Ubuntu already uses | no |
 | 409 | The version already exists with another digest | no; ship a new version |
 | 413 | The request body is over 4 MiB, or a `.deb` or the set of assets is too large | no |
 | 422 | Asset missing from the release, provenance does not verify (see [Sigstore trust root](#sigstore-trust-root) if every attestation fails), malformed `.deb`, version does not match the tag, or the same package, version and architecture twice | no, after fixing the cause; a release that was not yet readable can be retried |
-| 502 | Download from GitHub failed or returned no `Content-Length`, or GitHub's token signing keys could not be fetched | yes |
+| 502 | Download from GitHub failed or returned no `Content-Length`, GitHub's token signing keys could not be fetched, or Launchpad could not be asked about a new name | yes |
 
-## Adding a producer
+## Package names
 
-Add an entry to `producers` in `allowlist.json` and open a pull request:
+A package name belongs to the repository that first publishes it. The Worker records the owner by repository id in `state/owners/<package>.json`, so renaming the repository keeps it, and refuses any other repository's publish of that name with 403. Names match `^[a-z0-9][a-z0-9+.-]+$`. A name published before owners were recorded belongs to the repository its records name.
 
-```json
-{
-  "repository_id": "123456789",
-  "repository": "owner/name",
-  "workflow": ".github/workflows/release.yml",
-  "packages": { "my-package": "per-release", "my-other-package": "any-release" }
-}
-```
+A new name must not be one Ubuntu has published: the Worker asks Launchpad once, when the name is first claimed. That keeps this repository from offering a newer `sudo` or `openssh-server`. The fleet also pins this source below Ubuntu's archive, so apt takes a package from it only when no Ubuntu source has one, or when a version is asked for explicitly.
 
-- `repository_id` is the numeric GitHub repository id (`gh api repos/owner/name --jq .id`); both it and `repository` must match the token.
-- `workflow` is the path of the workflow file that runs the publish job.
-- `packages` maps each package name the repository may publish to `per-release` or `any-release`.
-- Package names match `^[a-z0-9][a-z0-9+.-]+$` (two characters at least), a `(repository_id, workflow)` pair appears once, and a package name belongs to exactly one producer. The file fails to parse otherwise and the Worker will not start.
-- `admins` lists the workflows that may yank and rebuild. An entry needs the same three fields plus `environment`, and is accepted only for a `workflow_dispatch` run on `refs/heads/main` in that environment:
+To move a name to another repository, replace its owner file in the bucket by hand (`npx wrangler r2 object put deb-matchory-net/state/owners/<package>.json --remote --file owner.json`, with the new `repository_id` and `repository`).
 
-```json
-{
-  "repository_id": "123456789",
-  "repository": "owner/name",
-  "workflow": ".github/workflows/admin.yml",
-  "environment": "admin"
-}
-```
+## Admin
 
-The Worker deploys on every push to `main` from the `production` environment, which needs approval.
+Yank and rebuild are open to one workflow: `.github/workflows/admin.yml` of this repository, run by hand (`workflow_dispatch`) on `refs/heads/main` in the `admin` environment, which requires a reviewer.
+
+The Worker deploys on pushes to `main` that change it, from the `production` environment, which needs approval.
 
 ## Yanking
 
@@ -126,7 +111,7 @@ Rotating the subkey: add a new signing subkey to the escrowed primary and publis
 
 The suites are the entries of `SUITE_FOR_RELEASE` in `src/deb.ts`.
 
-Adding a release (for example `"28.04": "<codename>"`): add the entry, update the codenames under [Using the repository](#using-the-repository), and deploy. The next hourly run, or an admin `rebuild`, writes empty signed indexes for the new suite, so `apt-get update` works there before any package is published. Producers then ship `~ubuntu28.04` builds of their `per-release` packages. An `any-release` package reaches the new suite with its next version only: a record keeps the suites it was first published to, and publishing the same version again changes nothing.
+Adding a release (for example `"28.04": "<codename>"`): add the entry, update the codenames under [Using the repository](#using-the-repository), and deploy. The next hourly run, or an admin `rebuild`, writes empty signed indexes for the new suite, so `apt-get update` works there before any package is published. Producers then ship `~ubuntu28.04` builds of their per-release packages. A package built for every release reaches the new suite with its next version only: a record keeps the suites it was first published to, and publishing the same version again changes nothing.
 
 Retiring a release: do not just remove its entry. Every stored record that names the suite would then fail to load, and every rebuild and publish would fail with it. Retiring needs a code change that keeps such records valid while no longer building the suite. Remove the `apt` source from the fleet first: once the Worker stops re-signing a suite, apt refuses it a day later.
 

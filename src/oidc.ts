@@ -7,6 +7,8 @@ export const AUDIENCE = "deb.matchory.net";
 export type GithubClaims = {
   repository: string;
   repository_id: string;
+  repository_owner_id: string;
+  repository_visibility: string;
   job_workflow_ref: string;
   ref: string;
   event_name: string;
@@ -21,7 +23,15 @@ export class KeySetUnavailableError extends Error {
   }
 }
 
-const REQUIRED = ["repository", "repository_id", "job_workflow_ref", "ref", "event_name"] as const;
+const REQUIRED = [
+  "repository",
+  "repository_id",
+  "repository_owner_id",
+  "repository_visibility",
+  "job_workflow_ref",
+  "ref",
+  "event_name",
+] as const;
 
 export async function verifyGithubToken(
   token: string,

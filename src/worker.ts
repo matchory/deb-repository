@@ -1,8 +1,7 @@
 import { createRemoteJWKSet } from "jose";
-import allowlistJson from "../allowlist.json";
 import { rebuildAll, yank } from "./admin";
 import { SUITES } from "./deb";
-import { authorize, parseAllowlist, type Grant } from "./allowlist";
+import { authorize, type Grant } from "./authorize";
 import type { Env } from "./env";
 import { HttpError, readJson, type Deps, type LogFields } from "./http";
 import { pruneByHash, rebuild } from "./indexes";
@@ -10,8 +9,6 @@ import { JWKS_URL, KeySetUnavailableError, verifyGithubToken } from "./oidc";
 import { publish } from "./publish";
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
-
-const allowlist = parseAllowlist(allowlistJson);
 
 type Handler = (env: Env, deps: Deps, grant: Grant, body: unknown, log: LogFields) => Promise<Response>;
 const routes: Record<string, Handler> = {
@@ -40,7 +37,7 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
     log.repository = claims.repository;
     log.job_workflow_ref = claims.job_workflow_ref;
     if (claims.environment !== undefined) log.environment = claims.environment;
-    const grant = authorize(claims, allowlist);
+    const grant = authorize(claims);
     if (!grant) throw new HttpError(403, "not allowed");
     response = await route(env, deps, grant, await readJson(request, MAX_BODY_BYTES), log);
   } catch (e) {

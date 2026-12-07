@@ -183,27 +183,27 @@ describe("readControl", () => {
 describe("suitesFor", () => {
   const control = (version: string): Control => ({ fields: [], package: "demo", version, architecture: "amd64" });
 
-  it("maps per-release versions to their suite", () => {
-    expect(suitesFor(control("0.1.1~ubuntu24.04"), "per-release")).toEqual(["noble"]);
-    expect(suitesFor(control("0.1.1~ubuntu26.04"), "per-release")).toEqual(["resolute"]);
+  it("puts a version ending in ~ubuntuNN.NN in that release's suite only", () => {
+    expect(suitesFor(control("0.1.1~ubuntu24.04"))).toEqual(["noble"]);
+    expect(suitesFor(control("0.1.1~ubuntu26.04"))).toEqual(["resolute"]);
   });
 
   it("maps the 26.04 fixture to resolute", async () => {
-    const c = await readControl(deb(AMD));
-    expect(suitesFor(c, "per-release")).toEqual(["resolute"]);
+    expect(suitesFor(await readControl(deb(AMD)))).toEqual(["resolute"]);
   });
 
-  it("throws DebFormatError for bad per-release versions", () => {
-    expect(() => suitesFor(control("0.1.1"), "per-release")).toThrow(DebFormatError);
-    expect(() => suitesFor(control("0.1.1~ubuntu20.04"), "per-release")).toThrow(DebFormatError);
-    expect(() => suitesFor(control("0.1.1~ubuntu22.04"), "per-release")).toThrow(DebFormatError);
+  it("puts any other version in every suite", () => {
+    expect(suitesFor(control("0.1.1"))).toEqual(["noble", "resolute"]);
+    expect(suitesFor(control("1:2.0.1-3"))).toEqual(["noble", "resolute"]);
   });
 
-  it("refuses several ubuntu suffixes", () => {
-    expect(() => suitesFor(control("1.0~ubuntu24.04~ubuntu26.04"), "per-release")).toThrow(DebFormatError);
+  it("throws DebFormatError for a release the repository does not serve", () => {
+    expect(() => suitesFor(control("0.1.1~ubuntu20.04"))).toThrow(DebFormatError);
+    expect(() => suitesFor(control("0.1.1~ubuntu22.04"))).toThrow(DebFormatError);
   });
 
-  it("puts any-release packages in all suites", () => {
-    expect(suitesFor(control("0.1.1"), "any-release")).toEqual(["noble", "resolute"]);
+  it("refuses several ubuntu suffixes, or one before the end", () => {
+    expect(() => suitesFor(control("1.0~ubuntu24.04~ubuntu26.04"))).toThrow(DebFormatError);
+    expect(() => suitesFor(control("1.0~ubuntu24.04+b1"))).toThrow(DebFormatError);
   });
 });

@@ -1,2 +1,2 @@
-# Every change needs a review from infrastructure: the allowlist decides who may publish to the fleet's apt sources.
+# Every change needs a review from infrastructure: this code decides what reaches the fleet's apt sources.
 * @matchory/infrastructure

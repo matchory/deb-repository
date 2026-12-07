@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
-import { publish as publishHandler } from "../src/publish";
 import { getRecord, packageKey, poolKey, putPackage } from "../src/store";
 import {
   AMD,
@@ -15,7 +14,6 @@ import {
   call,
   clearBucket,
   deb,
-  deps,
   mint,
   producerClaims,
   record,
@@ -103,24 +101,6 @@ describe("POST /v1/publish", () => {
     const again = await publish(body);
     expect(again.json.results).toEqual([{ name: ARM, status: "unchanged" }]);
     expect(await testEnv().BUCKET.head("dists/noble/InRelease")).not.toBeNull();
-  });
-
-  it("rebuilds an unchanged asset's stored suites, even after its kind changed in the allowlist", async () => {
-    const stub = stubFetch("v0.1.1", fixtures);
-    const grant = {
-      kind: "producer" as const,
-      repository: REPO,
-      workflow: ".github/workflows/release.yml",
-      tag: "v0.1.1",
-      packages: { "pam-entra-sudo": "per-release" as const },
-    };
-    const body = { tag: "v0.1.1", assets: [asset(ARM)] };
-    await publishHandler(testEnv(), deps(stub.fetch), grant, body, {});
-    const anyRelease = { ...grant, packages: { "pam-entra-sudo": "any-release" as const } };
-    const again = await publishHandler(testEnv(), deps(stub.fetch), anyRelease, body, {});
-    expect(await again.json()).toEqual({ results: [{ name: ARM, status: "unchanged" }] });
-    expect(await testEnv().BUCKET.head("dists/noble/InRelease")).not.toBeNull();
-    expect(await testEnv().BUCKET.head("dists/resolute/InRelease")).toBeNull();
   });
 
   it("refuses a tag whose version differs from the .deb's: 422, nothing written", async () => {
@@ -250,24 +230,16 @@ describe("POST /v1/publish", () => {
     expect(res.status).toBe(502);
   });
 
-  it("checks provenance against the grant's workflow, not a fixed one", async () => {
-    const stub = stubFetch("v0.1.1", fixtures);
-    const grant = {
-      kind: "producer" as const,
-      repository: REPO,
-      workflow: ".github/workflows/other.yml",
-      tag: "v0.1.1",
-      packages: { "pam-entra-sudo": "per-release" as const },
-    };
-    const p = publishHandler(testEnv(), deps(stub.fetch), grant, { tag: "v0.1.1", assets: [asset(ARM)] }, {});
-    await expect(p).rejects.toMatchObject({ status: 422 });
-    const released = publishHandler(testEnv(), deps(stub.fetch), { ...grant, workflow: ".github/workflows/release.yml" }, { tag: "v0.1.1", assets: [asset(ARM)] }, {});
-    await expect(released).resolves.toHaveProperty("status", 200);
+  it("checks provenance against the workflow the token names, not a fixed one", async () => {
+    const body = { tag: "v0.1.1", assets: [asset(ARM)] };
+    const other = { ...producerClaims(), job_workflow_ref: `${REPO}/.github/workflows/other.yml@refs/tags/v0.1.1` };
+    expect((await publish(body, { claims: other })).res.status).toBe(422);
+    expect((await publish(body)).res.status).toBe(200);
   });
 
   it("refuses a different digest under a recorded version, before writing anything: 409", async () => {
     const other = new TextEncoder().encode("other bytes");
-    await putPackage(testEnv(), await record("pam-entra-sudo", ARM_VERSION, other, { architecture: "arm64" }), other);
+    await putPackage(testEnv(), await record("pam-entra-sudo", ARM_VERSION, other, { architecture: "arm64", publishedBy: `${REPO}@v0.1.1` }), other);
     const before = await bucketKeys();
     const { res } = await publish({ tag: "v0.1.1", assets: [asset(AMD), asset(ARM)] });
     expect(res.status).toBe(409);
@@ -368,12 +340,11 @@ describe("POST /v1/publish", () => {
     expect(await res.json()).toEqual({ error: "token keys unavailable, retry" });
   });
 
-  it("returns 403 for a token of a repository not on the allowlist", async () => {
-    const { res } = await publish(
-      { tag: "v0.1.1", assets: [asset(ARM)] },
-      { claims: producerClaims("v0.1.1", "someone/else", "42") },
-    );
-    expect(res.status).toBe(403);
+  it("returns 403 for a token of a repository outside the organization, or a private one", async () => {
+    const body = { tag: "v0.1.1", assets: [asset(ARM)] };
+    expect((await publish(body, { claims: { ...producerClaims(), repository_owner_id: "42" } })).res.status).toBe(403);
+    expect((await publish(body, { claims: { ...producerClaims(), repository_visibility: "private" } })).res.status).toBe(403);
+    expect(await bucketKeys()).toEqual([]);
   });
 
   it("logs one JSON line with caller, tag, names and digests, never the token", async () => {
