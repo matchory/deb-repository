@@ -5,7 +5,7 @@ import { SUITES } from "./deb";
 import { authorize, parseAllowlist, type Grant } from "./allowlist";
 import type { Env } from "./env";
 import { HttpError, readJson, type Deps, type LogFields } from "./http";
-import { rebuild } from "./indexes";
+import { pruneByHash, rebuild } from "./indexes";
 import { JWKS_URL, KeySetUnavailableError, verifyGithubToken } from "./oidc";
 import { publish } from "./publish";
 
@@ -65,6 +65,10 @@ const production: Deps = {
 
 export default {
   fetch: (request: Request, env: Env) => handle(request, env, production),
-  // Re-signs every suite so its Valid-Until keeps moving; a failed run is retried by the next one.
-  scheduled: async (_controller: ScheduledController, env: Env) => rebuild(env, SUITES, production.now),
+  // Re-signs every suite so its Valid-Until keeps moving, then drops index files no valid Release names. A failed run
+  // is retried by the next one.
+  scheduled: async (_controller: ScheduledController, env: Env) => {
+    await rebuild(env, SUITES, production.now);
+    await pruneByHash(env, SUITES, production.now);
+  },
 } satisfies ExportedHandler<Env>;
